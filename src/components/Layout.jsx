@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, ShoppingCart, ClipboardList, Undo2, Boxes, Package, Factory, Truck, Building2,
-  RefreshCcw, Network, Landmark, BarChart3, Users, Settings, Info, LogOut, Menu, Tag, Radio, TrendingUp,
+  RefreshCcw, Network, Landmark, BarChart3, Users, Settings, Info, LogOut, Menu, Tag, Radio, TrendingUp, ShoppingBag,
 } from 'lucide-react'
 import { useAuth } from '../lib/auth.jsx'
 import { useRealtimeSync } from '../lib/realtime.js'
@@ -25,6 +25,7 @@ const NAV = [
     { to: '/mrp', label: 'MRP', icon: Network },
   ] },
   { group: 'Supply chain', items: [
+    { to: '/what-to-order', label: 'What to Order', icon: ShoppingBag },
     { to: '/purchasing', label: 'Purchase Orders', icon: Truck },
     { to: '/suppliers', label: 'Suppliers & Scorecard', icon: Building2 },
     { to: '/forecast', label: 'Demand Forecast', icon: TrendingUp },

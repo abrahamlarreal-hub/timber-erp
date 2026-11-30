@@ -61,6 +61,7 @@ export default function Inventory() {
         <Table rows={rows} onRowClick={(r) => setOpenItem(r.id)} maxHeight="65vh" columns={[
           { label: 'Item', sort: (r) => r.name, render: (r) => <div className="flex items-center gap-2"><img src={productImage(r)} alt="" className="h-8 w-10 rounded object-cover" /><div><div className="font-medium">{r.name}</div><div className="text-xs text-stone-500">{r.sku} · {r.uom}</div></div></div> },
           ...locs.map((l) => ({ label: l.code, num: true, sort: (r) => r['loc_' + l.id], render: (r) => <span className={cx(r['loc_' + l.id] === 0 && 'text-stone-300', l.kind === 'quarantine' && r['loc_' + l.id] > 0 && 'font-semibold text-amber-700')}>{qty(r['loc_' + l.id])}</span> })),
+          { label: 'Supplier', sort: (r) => r.p.supplier_name || (r.p.is_made ? 'Made in-house' : ''), render: (r) => <span className="text-xs">{r.p.supplier_name || (r.p.is_made ? <span className="text-stone-400">Made in-house</span> : '—')}{r.p.supplier_name && <span className="block text-stone-400">{r.p.lead_time_days}d lead time</span>}</span> },
           { label: 'Total', num: true, sort: (r) => r.total, render: (r) => <b>{qty(r.total)}</b> },
           { label: 'On order', num: true, sort: (r) => Number(r.p.on_order || 0), render: (r) => (Number(r.p.on_order) ? qty(r.p.on_order) : '') },
           { label: 'ROP', num: true, sort: (r) => Number(r.p.reorder_point || 0), render: (r) => r.p.reorder_point },

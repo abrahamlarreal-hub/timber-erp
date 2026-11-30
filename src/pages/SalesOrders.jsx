@@ -5,6 +5,8 @@ import { ClipboardList, Plus } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
 import { useItems, useLocations, useCustomers, useInventory, useAction } from '../lib/hooks'
 import { money, fmtDate, addDays, isoDate } from '../lib/format'
+import { PICKUP_SLOTS, fmtTime } from '../lib/pickup'
+import { useSettings } from '../lib/hooks'
 import { Button, Card, PageHeader, Table, StatusBadge, Modal, Field, Select, Input, Textarea, Badge, Tabs } from '../components/ui.jsx'
 import LineEditor from '../components/LineEditor.jsx'
 
@@ -27,7 +29,7 @@ export default function SalesOrders() {
     <>
       <PageHeader icon={ClipboardList} title="Sales Orders" subtitle="Order Placed → Fulfilled (shipped/picked up: inventory & revenue posted) → Closed (paid) or Cancelled"
         actions={<Button onClick={() => setShow(true)}><Plus className="h-4 w-4" />New sales order</Button>} />
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'open', label: 'Open' }, { value: 'orders', label: 'All orders' }, { value: 'pos', label: 'POS sales' }, { value: 'all', label: 'Everything' }, { value: 'repeat', label: 'Repeat orders' }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'open', label: 'Open' }, { value: 'orders', label: 'All orders' }, { value: 'pos', label: 'POS sales' }, { value: 'all', label: 'Everything' }, { value: 'repeat', label: 'Subscriptions' }]} />
       {tab === 'repeat' ? <RepeatOrdersAdmin /> : <Card padded={false}>
         <Table rows={data} onRowClick={(r) => nav(`/sales/${r.id}`)} columns={[
           { label: 'Number', render: (r) => <span className="font-medium">{r.number}</span> },
@@ -35,7 +37,7 @@ export default function SalesOrders() {
           { label: 'Customer', render: (r) => r.customer?.name || <span className="text-stone-400">Walk-in</span> },
           { label: 'Location', render: (r) => r.location?.code },
           { label: 'Ordered', sort: (r) => r.order_date, render: (r) => fmtDate(r.order_date) },
-          { label: 'Due', sort: (r) => r.due_date, render: (r) => <span className={r.status === 'Placed' && r.due_date < isoDate() ? 'font-medium text-red-600' : ''}>{fmtDate(r.due_date)}</span> },
+          { label: 'Due', sort: (r) => r.due_date, render: (r) => <span className={r.status === 'Placed' && r.due_date < isoDate() ? 'font-medium text-red-600' : ''}>{fmtDate(r.due_date)}{r.pickup_time && <span className="block text-xs text-stone-500">pickup {fmtTime(r.pickup_time)}</span>}</span> },
           { label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
           { label: 'Promo', render: (r) => (r.promo_code ? <Badge color="green">{r.promo_code.toUpperCase()}</Badge> : '') },
           { label: 'Total', num: true, sort: (r) => Number(r.total), render: (r) => money(r.total) },
@@ -51,21 +53,23 @@ export function NewSalesOrder({ open, onClose, onCreated }) {
   const locs = useLocations().data || []
   const customers = useCustomers().data || []
   const inv = useInventory().data || []
-  const [f, setF] = useState({ customer: '', location: '', due: addDays(isoDate(), 3), discount: 0, notes: '' })
+  const [f, setF] = useState({ customer: '', location: '', due: addDays(isoDate(), 3), time: '', discount: 0, notes: '' })
   const [lines, setLines] = useState([])
   const wh = locs.find((l) => l.kind === 'warehouse')
   const loc = Number(f.location || wh?.id)
   const create = useAction(() => rpc('create_sales_order', {
     p_customer: Number(f.customer), p_location: loc, p_lines: lines.map((l) => ({ ...l, qty: Number(l.qty), unit_price: Number(l.unit_price), discount_pct: Number(l.discount_pct) })),
     p_source: 'SO', p_discount_pct: Number(f.discount || 0), p_due: f.due, p_notes: f.notes || null,
-  }), { success: (id) => 'Sales order placed', onSuccess: (id) => { onClose(); setLines([]); onCreated?.(id) } })
+  }).then(async (id) => { if (f.time) await rpc('set_pickup_time', { p_order: id, p_time: f.time }); return id }),
+  { success: (id) => 'Sales order placed', onSuccess: (id) => { onClose(); setLines([]); onCreated?.(id) } })
   return (
     <Modal open={open} onClose={onClose} title="New sales order" size="xl"
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!f.customer || !lines.length} loading={create.isPending} onClick={() => create.mutate()}>Place order</Button></>}>
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-5">
         <Field label="Customer"><Select placeholder="Choose…" value={f.customer} onChange={(e) => setF({ ...f, customer: e.target.value })} options={customers.map((c) => ({ value: c.id, label: `${c.name}${c.customer_type === 'Wholesale' ? ' (wholesale)' : ''}` }))} /></Field>
         <Field label="Ship / pick-up from"><Select value={f.location || wh?.id || ''} onChange={(e) => setF({ ...f, location: e.target.value })} options={locs.filter((l) => l.sellable).map((l) => ({ value: l.id, label: l.name }))} /></Field>
         <Field label="Requested date"><Input type="date" value={f.due} onChange={(e) => setF({ ...f, due: e.target.value })} /></Field>
+        <Field label="Pickup time"><Select placeholder="— shipping / any time" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} options={PICKUP_SLOTS} /></Field>
         <Field label="Order discount %"><Input type="number" value={f.discount} onChange={(e) => setF({ ...f, discount: e.target.value })} /></Field>
       </div>
       <div className="mt-4"><LineEditor items={items.filter((i) => i.sellable && Number(i.price) > 0)} lines={lines} setLines={setLines} withDiscount
@@ -80,19 +84,53 @@ function RepeatOrdersAdmin() {
   const { data = [] } = useQuery({ queryKey: ['recurring_admin'], queryFn: () => sel(supabase.from('recurring_orders').select('*, customer:customers(name), location:locations(code), last:sales_orders!recurring_orders_last_order_id_fkey(number)').order('next_date')) })
   const items = useItems().data || []
   const nm = (id) => items.find((i) => i.id === id)?.name || id
-  const upd = useAction((args) => rpc('update_recurring', args), { success: 'Repeat order updated' })
+  const upd = useAction((args) => rpc('update_recurring', args), { success: 'Subscription updated' })
+  const [add, setAdd] = useState(false)
+  const subPct = Number(useSettings().data?.map.subscription_discount_pct || 0)
   return (
-    <Card padded={false} title="Customer repeat orders" subtitle="Created automatically one week before each pickup date, so they show up in MRP and the pickup list in time">
+    <>
+    <Card padded={false} title="Customer subscriptions (monthly repeat orders)" subtitle={`Subscribers get ${subPct}% off every repeat order (Settings → Subscriber discount %). Orders are created a week before each pickup date so MRP and the pickup list see them in time.`}
+      actions={<Button size="sm" onClick={() => setAdd(true)}><Plus className="h-4 w-4" />New subscription</Button>}>
       <Table rows={data} empty="No repeat orders yet — customers set them up from the portal." columns={[
         { label: 'Customer', sort: (r) => r.customer?.name, render: (r) => <span className="font-medium">{r.customer?.name}</span> },
         { label: 'Items', render: (r) => <span className="whitespace-normal text-xs">{r.lines.map((l) => `${Number(l.qty)}× ${nm(l.item_id)}`).join(', ')}</span> },
         { label: 'Pickup', render: (r) => r.location?.code },
-        { label: 'Day', num: true, render: (r) => r.day_of_month },
+        { label: 'Day / time', render: (r) => <span>day {r.day_of_month}{r.pickup_time ? ` · ${fmtTime(r.pickup_time)}` : ''}</span> },
+        { label: 'Discount', num: true, render: (r) => (Number(r.discount_pct) > 0 ? <Badge color="green">{Number(r.discount_pct)}% off</Badge> : '—') },
+        { label: 'Value / month', num: true, render: (r) => money(r.lines.reduce((s, l) => s + Number(l.qty) * Number(items.find((i) => i.id === l.item_id)?.price || 0), 0) * (1 - Number(r.discount_pct || 0) / 100)) },
         { label: 'Next pickup', sort: (r) => r.next_date, render: (r) => (r.active ? fmtDate(r.next_date) : '—') },
         { label: 'Last order', render: (r) => r.last?.number || '' },
         { label: 'Status', render: (r) => (r.active ? <Badge color="green">Active</Badge> : <Badge>Paused</Badge>) },
         { label: '', render: (r) => <Button size="sm" variant="secondary" onClick={() => upd.mutate({ p_id: r.id, p_active: !r.active })}>{r.active ? 'Pause' : 'Resume'}</Button> },
       ]} />
     </Card>
+    <NewSubscription open={add} onClose={() => setAdd(false)} subPct={subPct} />
+    </>
+  )
+}
+
+function NewSubscription({ open, onClose, subPct }) {
+  const items = useItems().data || []
+  const locs = (useLocations().data || []).filter((l) => l.pickup)
+  const customers = useCustomers().data || []
+  const [f, setF] = useState({ customer: '', location: '', day: 15, time: '14:00' })
+  const [lines, setLines] = useState([])
+  const loc = Number(f.location || locs[locs.length - 1]?.id)
+  const value = lines.reduce((s, l) => s + Number(l.qty) * Number(l.unit_price), 0)
+  const save = useAction(() => rpc('create_subscription', { p_customer: Number(f.customer), p_location: loc,
+    p_lines: lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })), p_day: Number(f.day), p_pickup_time: f.time || null }),
+  { success: 'Subscription created', onSuccess: () => { onClose(); setLines([]) } })
+  return (
+    <Modal open={open} onClose={onClose} title="New subscription (monthly repeat order)" size="xl"
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!f.customer || !lines.length} loading={save.isPending} onClick={() => save.mutate()}>Create subscription</Button></>}>
+      <div className="grid gap-3 sm:grid-cols-4">
+        <Field label="Customer"><Select placeholder="Choose…" value={f.customer} onChange={(e) => setF({ ...f, customer: e.target.value })} options={customers.map((c) => ({ value: c.id, label: c.name }))} /></Field>
+        <Field label="Pickup at"><Select value={loc || ''} onChange={(e) => setF({ ...f, location: e.target.value })} options={locs.map((l) => ({ value: l.id, label: l.name }))} /></Field>
+        <Field label="Day of month"><Select value={f.day} onChange={(e) => setF({ ...f, day: e.target.value })} options={Array.from({ length: 28 }, (_, i) => ({ value: i + 1, label: String(i + 1) }))} /></Field>
+        <Field label="Pickup time"><Select value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} options={PICKUP_SLOTS} /></Field>
+      </div>
+      <div className="mt-4"><LineEditor items={items.filter((i) => i.sellable && Number(i.price) > 0)} lines={lines} setLines={setLines} /></div>
+      {lines.length > 0 && <p className="mt-3 rounded-lg bg-emerald-50 p-2 text-sm text-emerald-800">{money(value)} list → <b>{money(value * (1 - subPct / 100))}</b> + tax each month with the {subPct}% subscriber discount.</p>}
+    </Modal>
   )
 }

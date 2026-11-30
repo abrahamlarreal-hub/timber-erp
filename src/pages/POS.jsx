@@ -3,6 +3,7 @@ import { ShoppingCart, Minus, Plus, Trash2, CreditCard, Banknote, Store, Percent
 import { rpc } from '../lib/supabase'
 import { useItems, useLocations, useCustomers, useInventory, useSettings, useAction } from '../lib/hooks'
 import { money, isoDate, addDays, fmtDate } from '../lib/format'
+import { PICKUP_SLOTS, fmtTime } from '../lib/pickup'
 import { Button, Card, PageHeader, Select, Input, Field, Badge, Modal, cx } from '../components/ui.jsx'
 import { useNavigate } from 'react-router-dom'
 import { ScanInput } from '../components/Barcode.jsx'
@@ -67,7 +68,7 @@ export default function POS() {
     p_customer: cust ? Number(cust) : null, p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_payment_method: method,
   }), { success: 'Sale completed — inventory, revenue and COGS posted', onSuccess: (id) => { setReceipt(id); setCart([]); setDisc(0); setCust('') } })
   const reserve = useAction(() => rpc('pos_reserve_for_pickup', {
-    p_customer: Number(cust), p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_pickup: pickup.date,
+    p_customer: Number(cust), p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_pickup: pickup.date, p_pickup_time: pickup.time || null,
   }), { success: 'Reserved for pickup — the customer pays when they collect it', onSuccess: (id) => { setPickup(null); setCart([]); setDisc(0); setCust(''); nav(`/sales/${id}`) } })
 
   const byId = Object.fromEntries(items.map((i) => [i.id, i]))
@@ -156,7 +157,7 @@ export default function POS() {
           <div className="mt-4 grid grid-cols-2 gap-2">
             <Button size="lg" variant="success" disabled={!cart.length || short} loading={checkout.isPending} onClick={() => checkout.mutate('Card')}><CreditCard className="h-4 w-4" />Card</Button>
             <Button size="lg" variant="secondary" disabled={!cart.length || short} loading={checkout.isPending} onClick={() => checkout.mutate('Cash')}><Banknote className="h-4 w-4" />Cash</Button>
-            <Button className="col-span-2" variant="secondary" disabled={!cart.length} onClick={() => setPickup({ date: addDays(isoDate(), 1) })}><Store className="h-4 w-4" />Pay at pickup (reserve for later)</Button>
+            <Button className="col-span-2" variant="secondary" disabled={!cart.length} onClick={() => setPickup({ date: addDays(isoDate(), 1), time: '14:00' })}><Store className="h-4 w-4" />Pay at pickup (reserve for later)</Button>
           </div>
         </Card>
       </div>
@@ -166,7 +167,7 @@ export default function POS() {
         {pickups.filter((o) => !pq || `${o.number} ${o.customer?.name}`.toLowerCase().includes(pq.toLowerCase())).map((o) => (
           <button key={o.id} onClick={() => { setPickList(false); setPickOrder(o.id) }} className="mb-2 flex w-full items-center gap-3 rounded-lg border border-stone-200 p-3 text-left hover:border-brand-400 hover:bg-brand-50">
             <div className="flex-1">
-              <div className="font-medium">{o.customer?.name} <span className="text-xs text-stone-500">· {o.number} · for {fmtDate(o.due_date)}</span></div>
+              <div className="font-medium">{o.customer?.name} <span className="text-xs text-stone-500">· {o.number} · for {fmtDate(o.due_date)}{o.pickup_time ? ` at ${fmtTime(o.pickup_time)}` : ''}</span></div>
               <div className="text-xs text-stone-500">{o.lines.map((l) => `${Number(l.qty)}× ${l.item.name}`).join(', ')}</div>
             </div>
             {Number(o.prepaid_amount) > 0 ? <Badge color="green">Paid online</Badge> : <Badge color="amber">Due {money(o.total)}</Badge>}
@@ -179,8 +180,11 @@ export default function POS() {
         <div className="space-y-3 text-sm">
           <p className="text-stone-600">Creates a pickup order instead of a sale. Nothing is charged now. Inventory and revenue post when the customer collects it; their payment is recorded then.</p>
           <Field label="Customer (required)"><Select placeholder="Choose…" value={cust} onChange={(e) => setCust(e.target.value)} options={customers.map((c) => ({ value: c.id, label: c.name }))} /></Field>
-          <Field label="Pickup date"><Input type="date" min={isoDate()} value={pickup?.date || ''} onChange={(e) => setPickup({ date: e.target.value })} /></Field>
-          <p className="text-xs text-stone-500">Pickup at {locs.find((l) => l.id === locationId)?.name} on {fmtDate(pickup?.date)}. Total due at pickup {money(t.total)}.</p>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Pickup date"><Input type="date" min={isoDate()} value={pickup?.date || ''} onChange={(e) => setPickup({ ...pickup, date: e.target.value })} /></Field>
+            <Field label="Pickup time"><Select value={pickup?.time || ''} onChange={(e) => setPickup({ ...pickup, time: e.target.value })} options={PICKUP_SLOTS} /></Field>
+          </div>
+          <p className="text-xs text-stone-500">Pickup at {locs.find((l) => l.id === locationId)?.name} on {fmtDate(pickup?.date)}{pickup?.time ? ` at ${fmtTime(pickup.time)}` : ''}. Total due at pickup {money(t.total)}.</p>
         </div>
       </Modal>
     </>

@@ -5,6 +5,7 @@ import { supabase, sel, rpc } from '../lib/supabase'
 import { useAuth } from '../lib/auth.jsx'
 import { useRealtimeSync } from '../lib/realtime.js'
 import { useAction, useLocations, useSettings } from '../lib/hooks'
+import { PICKUP_SLOTS, fmtTime } from '../lib/pickup'
 import { money, fmtDate, isoDate, addDays, qty } from '../lib/format'
 import { productImage } from '../lib/productArt'
 import { Button, Card, Badge, StatusBadge, Tabs, Select, Input, Field, Table, Spinner, Modal, cx } from '../components/ui.jsx'
@@ -29,7 +30,7 @@ export default function Portal() {
         </div>
       </header>
       <main className="mx-auto max-w-6xl p-4">
-        <Tabs value={tab} onChange={setTab} tabs={[{ value: 'shop', label: 'Shop' }, { value: 'orders', label: 'My orders' }, { value: 'repeat', label: 'Repeat orders' }]} />
+        <Tabs value={tab} onChange={setTab} tabs={[{ value: 'shop', label: 'Shop' }, { value: 'orders', label: 'My orders' }, { value: 'repeat', label: 'Subscriptions' }]} />
         {tab === 'shop' ? <Shop onOrdered={() => setTab('orders')} /> : tab === 'orders' ? <MyOrders /> : <RepeatOrders />}
       </main>
     </div>
@@ -39,11 +40,13 @@ export default function Portal() {
 function Shop({ onOrdered }) {
   const { data: catalog, isLoading } = useQuery({ queryKey: ['catalog'], queryFn: () => rpc('customer_catalog') })
   const locs = (useLocations().data || []).filter((l) => l.pickup)
-  const tax = Number(useSettings().data?.map.tax_rate || 0.0725)
+  const settingsMap = useSettings().data?.map
+  const tax = Number(settingsMap?.tax_rate || 0.0725)
+  const subPct = Number(settingsMap?.subscription_discount_pct || 0)
   const [cart, setCart] = useState({})
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('')
-  const [pickup, setPickup] = useState({ loc: '', date: addDays(isoDate(), 1), payNow: false, repeat: false })
+  const [pickup, setPickup] = useState({ loc: '', date: addDays(isoDate(), 1), time: '14:00', payNow: false, repeat: false })
   const [promoText, setPromoText] = useState('')
   const [promo, setPromo] = useState(null) // validated promo
   const [promoErr, setPromoErr] = useState(null)
@@ -56,7 +59,7 @@ function Shop({ onOrdered }) {
   const [done, setDone] = useState(null)
   const place = useAction(() => rpc('place_customer_order', {
     p_location: Number(pickup.loc || locs[locs.length - 1]?.id), p_pickup: pickup.date, p_pay_now: pickup.payNow,
-    p_promo: promo?.code || null, p_repeat_monthly: pickup.repeat,
+    p_promo: promo?.code || null, p_repeat_monthly: pickup.repeat, p_pickup_time: pickup.time || null,
     p_lines: Object.entries(cart).filter(([, n]) => n > 0).map(([id, n]) => ({ item_id: Number(id), qty: n })),
   }), { onSuccess: (id) => { setCart({}); setDone(id); setPromo(null); setPromoText(''); setPickup((x) => ({ ...x, repeat: false })) } })
   const items = (catalog || []).filter((i) => (!q || (i.name + i.category).toLowerCase().includes(q.toLowerCase())) && (!cat || i.category === cat))
@@ -64,8 +67,10 @@ function Shop({ onOrdered }) {
   const byId = useMemo(() => Object.fromEntries((catalog || []).map((i) => [i.id, i])), [catalog])
   const lines = Object.entries(cart).filter(([, n]) => n > 0)
   const sub = lines.reduce((s, [id, n]) => s + n * Number(byId[id]?.price || 0), 0)
-  const promoOff = !promo ? 0 : promo.kind === 'percent' ? sub * Number(promo.value) / 100 : Math.min(sub, Number(promo.value))
-  const net = sub - promoOff
+  const subOff = pickup.repeat ? sub * subPct / 100 : 0
+  const afterSub = sub - subOff
+  const promoOff = !promo ? 0 : promo.kind === 'percent' ? afterSub * Number(promo.value) / 100 : Math.min(afterSub, Number(promo.value))
+  const net = afterSub - promoOff
   const grand = Math.round(net * (1 + tax) * 100) / 100
   const repeatDay = Math.min(28, Number(String(pickup.date).slice(8, 10)) || 1)
   const locId = Number(pickup.loc || locs[locs.length - 1]?.id)
@@ -128,16 +133,20 @@ function Shop({ onOrdered }) {
               )
             })}
             <div className="border-t pt-2 text-sm"><div className="flex justify-between"><span>Subtotal</span><span>{money(sub)}</span></div>
+              {subOff > 0 && <div className="flex justify-between text-emerald-700"><span>Subscriber discount ({subPct}%)</span><span>−{money(subOff)}</span></div>}
               {promo && <div className="flex justify-between text-emerald-700"><span>Promo {promo.code.toUpperCase()} ({promo.label.split('—').pop().trim()})</span><span>−{money(promoOff)}</span></div>}
               <div className="flex justify-between text-stone-500"><span>Est. tax</span><span>{money(net * tax)}</span></div><div className="flex justify-between font-semibold"><span>Total {pickup.payNow ? '(paid now)' : '(pay at pickup)'}</span><span>{money(grand)}</span></div></div>
           </div>
         )}
         <div className="mt-4 space-y-3">
           <Field label="Pick up at"><Select value={pickup.loc || locs[locs.length - 1]?.id || ''} onChange={(e) => setPickup({ ...pickup, loc: e.target.value })} options={locs.map((l) => ({ value: l.id, label: `${l.name} — ${l.address}` }))} /></Field>
-          <Field label="Pickup date"><Input type="date" min={isoDate()} value={pickup.date} onChange={(e) => setPickup({ ...pickup, date: e.target.value })} /></Field>
-          <label className="flex items-start gap-2 rounded-lg border border-stone-200 p-2.5 text-sm">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Pickup date"><Input type="date" min={isoDate()} value={pickup.date} onChange={(e) => setPickup({ ...pickup, date: e.target.value })} /></Field>
+            <Field label="Pickup time"><Select value={pickup.time} onChange={(e) => setPickup({ ...pickup, time: e.target.value })} options={PICKUP_SLOTS} /></Field>
+          </div>
+          <label className={cx('flex items-start gap-2 rounded-lg border p-2.5 text-sm', pickup.repeat ? 'border-emerald-400 bg-emerald-50' : 'border-stone-200')}>
             <input type="checkbox" className="mt-0.5" checked={pickup.repeat} onChange={(e) => setPickup({ ...pickup, repeat: e.target.checked })} />
-            <span><b>Repeat this order every month</b><span className="block text-xs text-stone-500">Same items, ready for pickup on day {repeatDay} of each month. Pay at pickup each time; pause or cancel anytime under "Repeat orders".</span></span>
+            <span><b>Subscribe &amp; save{subPct > 0 ? ` ${subPct}%` : ''} — repeat this order every month</b><span className="block text-xs text-stone-500">Same items, ready on day {repeatDay} of each month at {fmtTime(pickup.time)}{subPct > 0 ? `, always ${subPct}% off` : ''}. Pay at pickup each time; pause or cancel anytime under "Subscriptions".</span></span>
           </label>
           <div>
             <div className="label">Promo code</div>
@@ -179,7 +188,7 @@ function MyOrders() {
       <Table rows={data} empty="No orders yet." columns={[
         { label: 'Order', render: (o) => <span className="font-medium">{o.number}</span> },
         { label: 'Placed', render: (o) => fmtDate(o.order_date) },
-        { label: 'Pickup', render: (o) => <div><div>{o.location?.name}</div><div className="text-xs text-stone-500">{fmtDate(o.due_date)}</div></div> },
+        { label: 'Pickup', render: (o) => <div><div>{o.location?.name}</div><div className="text-xs text-stone-500">{fmtDate(o.due_date)}{o.pickup_time ? ` · ${fmtTime(o.pickup_time)}` : ''}</div></div> },
         { label: 'Items', render: (o) => o.lines.map((l) => `${qty(l.qty)}× ${l.item.name}`).join(', ') },
         { label: 'Status', render: (o) => <div><StatusBadge status={o.status} /><div className="text-xs text-stone-500">{label[o.status]}</div></div> },
         { label: 'Payment', render: (o) => o.status === 'Cancelled' ? (Number(o.prepaid_amount) > 0 ? <Badge color="gray">Refunded</Badge> : '') : Number(o.prepaid_amount) > 0 || o.status === 'Closed' ? <Badge color="green">Paid</Badge> : <Badge color="amber">Pay at pickup</Badge> },
@@ -198,14 +207,14 @@ function RepeatOrders() {
   const upd = useAction((args) => rpc('update_recurring', args), { success: 'Repeat order updated' })
   return (
     <div className="space-y-3">
-      {data.length === 0 && <Card><p className="py-6 text-center text-sm text-stone-500">No repeat orders yet. In the Shop, tick <b>"Repeat this order every month"</b> when you place an order.</p></Card>}
+      {data.length === 0 && <Card><p className="py-6 text-center text-sm text-stone-500">No subscriptions yet. In the Shop, tick <b>"Subscribe &amp; save"</b> when you place an order.</p></Card>}
       {data.map((r) => (
         <Card key={r.id}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <div className="font-semibold">Every month on day {r.day_of_month} · {r.location?.name}</div>
+              <div className="font-semibold">Every month on day {r.day_of_month}{r.pickup_time ? ` at ${fmtTime(r.pickup_time)}` : ''} · {r.location?.name} {Number(r.discount_pct) > 0 && <Badge color="green">{Number(r.discount_pct)}% subscriber discount</Badge>}</div>
               <div className="text-sm text-stone-600">{r.lines.map((l) => `${Number(l.qty)}× ${name(l.item_id)}`).join(', ')}</div>
-              <div className="mt-1 text-xs text-stone-500">About {money(r.lines.reduce((s, l) => s + Number(l.qty) * price(l.item_id), 0))} + tax each month · pay at pickup</div>
+              <div className="mt-1 text-xs text-stone-500">About {money(r.lines.reduce((s, l) => s + Number(l.qty) * price(l.item_id), 0) * (1 - Number(r.discount_pct || 0) / 100))} + tax each month · pay at pickup</div>
             </div>
             <div className="text-right">
               {r.active ? <Badge color="green">Active</Badge> : <Badge color="gray">Paused</Badge>}

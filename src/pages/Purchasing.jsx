@@ -6,6 +6,7 @@ import { supabase, sel, rpc } from '../lib/supabase'
 import { useItems, useLocations, useSuppliers, useAction } from '../lib/hooks'
 import { money, fmtDate, isoDate, addDays, daysBetween } from '../lib/format'
 import { Button, Card, PageHeader, Table, StatusBadge, Modal, Field, Select, Textarea, Tabs, Badge, Stat } from '../components/ui.jsx'
+import SupplierPicker from '../components/SupplierPicker.jsx'
 import LineEditor from '../components/LineEditor.jsx'
 
 export default function Purchasing() {
@@ -84,7 +85,7 @@ export function NewPO({ open, onClose, onCreated, initial }) {
     <Modal open={open} onClose={onClose} title="New purchase order" size="xl"
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="secondary" disabled={!f.supplier || !lines.length} onClick={() => save.mutate(false)}>Save draft</Button><Button disabled={!f.supplier || !lines.length} loading={save.isPending} onClick={() => save.mutate(true)}>Create & send</Button></>}>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Supplier"><Select placeholder="Choose…" value={f.supplier} onChange={(e) => setF({ ...f, supplier: e.target.value })} options={suppliers.filter((s) => s.active).map((s) => ({ value: s.id, label: s.name }))} /></Field>
+        <Field label="Supplier"><SupplierPicker value={f.supplier} onChange={(v) => setF({ ...f, supplier: v })} items={items} itemIds={lines.map((l) => l.item_id)} /></Field>
         <Field label="Receive into"><Select value={f.location || wks?.id || ''} onChange={(e) => setF({ ...f, location: e.target.value })} options={locs.filter((l) => l.kind !== 'quarantine').map((l) => ({ value: l.id, label: l.name }))} /></Field>
         <div className="rounded-lg bg-stone-50 p-2 text-xs text-stone-600">{sup ? <>Quoted lead time <b>{sup.lead_time_days} days</b> → expected <b>{fmtDate(addDays(isoDate(), sup.lead_time_days))}</b> if sent today. Terms Net {sup.payment_terms_days}.</> : 'Pick a supplier to see lead time & terms.'}</div>
       </div>

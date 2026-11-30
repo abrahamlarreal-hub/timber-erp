@@ -60,3 +60,7 @@ export function useAction(fn, { success, onSuccess } = {}) {
     onError: (e) => toast.error(e.message),
   })
 }
+export const useScorecard = () => useQuery({
+  queryKey: ['scorecard'],
+  queryFn: () => sel(supabase.from('v_supplier_scorecard').select('*').order('score', { ascending: false, nullsFirst: false })),
+})

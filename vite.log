@@ -1,0 +1,14 @@
+
+> timber-erp@1.0.0 dev
+> vite --host 127.0.0.1
+
+
+  VITE v5.4.11  ready in 207 ms
+
+  ➜  Local:   http://127.0.0.1:5173/
+11:22:34 PM [vite] ws proxy socket error:
+Error: read ECONNRESET
+    at TCP.onStreamRead (node:internal/stream_base_commons:216:20)
+11:25:42 PM [vite] hmr update /src/components/SupplierPicker.jsx, /src/index.css
+11:25:42 PM [vite] hmr update /src/pages/Returns.jsx, /src/index.css
+11:26:07 PM [vite] hmr update /src/components/SupplierPicker.jsx, /src/index.css

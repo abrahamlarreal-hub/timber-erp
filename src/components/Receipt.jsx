@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Printer } from 'lucide-react'
-import { supabase, sel } from '../lib/supabase'
-import { money, fmtDateTime, qty } from '../lib/format'
-import { Button, Modal, Spinner } from './ui.jsx'
+import { Printer, Mail, MessageSquare } from 'lucide-react'
+import { supabase, sel, rpc } from '../lib/supabase'
+import { money, fmtDateTime, fmtDate, qty } from '../lib/format'
+import { fmtTime } from '../lib/pickup'
+import { useAction } from '../lib/hooks'
+import { Button, Modal, Spinner, Input } from './ui.jsx'
 import { BarcodeSvg } from './Barcode.jsx'
 
 export function useOrder(id) {
@@ -26,6 +29,7 @@ export function ReceiptBody({ o }) {
         <div className="mt-1">{fmtDateTime(o.fulfilled_at || o.order_date)}</div>
         <div>{o.number} · Cashier: {o.created_by_name}</div>
         {o.customer && <div>Customer: {o.customer.name}</div>}
+        {o.status === 'Placed' && <div className="font-bold">PICKUP {fmtDate(o.due_date)}{o.pickup_time ? ` at ${fmtTime(o.pickup_time)}` : ''}</div>}
       </div>
       <div className="my-2 border-t border-dashed border-stone-400" />
       {o.lines.map((l) => (
@@ -46,6 +50,38 @@ export function ReceiptBody({ o }) {
   )
 }
 
+// Plain-text receipt for e-mail / text message (includes the order number to scan or type for returns)
+export function receiptText(o) {
+  const lines = o.lines.map((l) => `${qty(l.qty)} x ${l.item.name}  ${money(l.qty * l.unit_price * (1 - Number(l.discount_pct || 0) / 100))}`)
+  return [`Timpanogos Timber Co. — receipt ${o.number}`, `${o.location?.name || ''} · ${fmtDateTime(o.fulfilled_at || o.order_date)}`,
+    ...(o.status === 'Placed' ? [`Pickup: ${fmtDate(o.due_date)}${o.pickup_time ? ' at ' + fmtTime(o.pickup_time) : ''}`] : []),
+    '', ...lines, '', `Subtotal ${money(o.subtotal)}`, ...(Number(o.discount) > 0 ? [`Discounts -${money(o.discount)}`] : []),
+    `Tax ${money(o.tax)}`, `TOTAL ${money(o.total)}`, '', `Returns within 30 days — show receipt number ${o.number} or give this e-mail/phone at the counter.`].join('\n')
+}
+
+function SendReceipt({ o }) {
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+  useEffect(() => { setEmail(o.receipt_email || o.customer?.email || ''); setPhone(o.receipt_phone || o.customer?.phone || '') }, [o.id]) // eslint-disable-line
+  const send = useAction(async (via) => {
+    await rpc('set_receipt_contact', { p_order: o.id, p_email: via === 'email' ? email : null, p_phone: via === 'sms' ? phone : null })
+    const body = encodeURIComponent(receiptText(o))
+    window.location.href = via === 'email'
+      ? `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent('Your Timpanogos Timber receipt ' + o.number)}&body=${body}`
+      : `sms:${phone.replace(/[^0-9+]/g, '')}?&body=${body}`
+  }, { success: (_, via) => (via === 'email' ? 'Receipt saved to the order — your e-mail app is opening' : 'Receipt saved to the order — your messages app is opening') })
+  return (
+    <div className="no-print mt-4 space-y-2 rounded-lg border border-stone-200 bg-stone-50 p-3">
+      <div className="text-xs font-semibold uppercase tracking-wide text-stone-500">Send a digital receipt</div>
+      <div className="flex gap-2"><Input type="email" placeholder="customer@email.com" value={email} onChange={(e) => setEmail(e.target.value)} className="py-1" />
+        <Button size="sm" variant="secondary" disabled={!email.includes('@')} loading={send.isPending} onClick={() => send.mutate('email')}><Mail className="h-4 w-4" />Email</Button></div>
+      <div className="flex gap-2"><Input type="tel" placeholder="(801) 555-0123" value={phone} onChange={(e) => setPhone(e.target.value)} className="py-1" />
+        <Button size="sm" variant="secondary" disabled={phone.replace(/\D/g, '').length < 7} loading={send.isPending} onClick={() => send.mutate('sms')}><MessageSquare className="h-4 w-4" />Text</Button></div>
+      <p className="text-[11px] text-stone-500">The e-mail/phone is saved on the order, so Returns can find this sale by it even without the paper receipt.</p>
+    </div>
+  )
+}
+
 export function ReceiptModal({ id, onClose }) {
   const { data: o, isLoading } = useOrder(id)
   const print = () => {
@@ -55,7 +91,7 @@ export function ReceiptModal({ id, onClose }) {
   }
   return (
     <Modal open={!!id} onClose={onClose} title="Receipt" footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button onClick={print} disabled={!o}><Printer className="h-4 w-4" />Print</Button></>}>
-      {isLoading || !o ? <Spinner /> : <ReceiptBody o={o} />}
+      {isLoading || !o ? <Spinner /> : <><ReceiptBody o={o} /><SendReceipt o={o} /></>}
     </Modal>
   )
 }

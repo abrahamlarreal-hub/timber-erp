@@ -5,7 +5,8 @@ import { useState } from 'react'
 import { supabase, sel, rpc } from '../lib/supabase'
 import { useInventory, useAction } from '../lib/hooks'
 import { money, fmtDate, fmtDateTime, qty, pct } from '../lib/format'
-import { Button, Card, PageHeader, Table, StatusBadge, Spinner, Badge } from '../components/ui.jsx'
+import { PICKUP_SLOTS, fmtTime } from '../lib/pickup'
+import { Button, Card, PageHeader, Table, StatusBadge, Spinner, Badge, Select } from '../components/ui.jsx'
 import { useOrder, ReceiptModal } from '../components/Receipt.jsx'
 import PickupCheckout from '../components/PickupCheckout.jsx'
 
@@ -28,6 +29,7 @@ export default function SalesOrderDetail() {
   const related = useQuery({ enabled: !!o, queryKey: ['related', id, o?.backorder_of], queryFn: () => sel(supabase.from('sales_orders').select('id, number, status').or(`backorder_of.eq.${id}${o?.backorder_of ? `,id.eq.${o.backorder_of}` : ''}`)) })
   const close = useAction(() => rpc('close_sales_order', { p_id: o.id }), { success: 'Order closed — payment recorded' })
   const cancel = useAction(() => rpc('cancel_sales_order', { p_id: o.id, p_reason: 'Cancelled by staff' }), { success: 'Order cancelled' })
+  const setTime = useAction((t) => rpc('set_pickup_time', { p_order: o.id, p_time: t || null }), { success: 'Pickup time updated' })
   if (isLoading || !o) return <Spinner />
   const margin = o.cogs && o.subtotal ? ((o.subtotal - o.discount - o.cogs) / (o.subtotal - o.discount)) * 100 : null
   return (
@@ -66,6 +68,10 @@ export default function SalesOrderDetail() {
             {o.source !== 'POS' && <div className="mb-2 flex justify-between"><dt className="text-stone-500">Payment</dt><dd>{Number(o.prepaid_amount) > 0 ? <Badge color="green">Prepaid online {money(o.prepaid_amount)}</Badge> : o.status === 'Closed' ? <Badge color="green">Paid — {o.payment_method}</Badge> : o.status === 'Cancelled' ? '—' : <Badge color="amber">{o.payment_method === 'Pay at pickup' ? 'Pay at pickup' : 'Due on invoice'} {money(o.total)}</Badge>}</dd></div>}
             {[['Ordered', fmtDateTime(o.order_date)], ['Requested / due', fmtDate(o.due_date)], ['Fulfilled', fmtDateTime(o.fulfilled_at)], ['Closed', fmtDateTime(o.closed_at)], ['Entered by', o.created_by_name]].map(([k, v]) => (
               <div key={k} className="flex justify-between"><dt className="text-stone-500">{k}</dt><dd>{v}</dd></div>))}
+            {(o.status === 'Placed' || o.pickup_time) && <div className="flex items-center justify-between gap-2"><dt className="text-stone-500">Pickup time</dt><dd>{o.status === 'Placed'
+              ? <Select className="w-32 py-0.5 text-sm" placeholder="Any time" value={o.pickup_time ? o.pickup_time.slice(0, 5) : ''} onChange={(e) => setTime.mutate(e.target.value)} options={PICKUP_SLOTS} />
+              : fmtTime(o.pickup_time)}</dd></div>}
+            {(o.receipt_email || o.receipt_phone) && <div className="flex justify-between"><dt className="text-stone-500">Receipt sent to</dt><dd className="text-right text-xs">{[o.receipt_email, o.receipt_phone].filter(Boolean).join(' · ')}</dd></div>}
             <div className="my-2 border-t" />
             <div className="flex justify-between"><dt className="text-stone-500">Subtotal</dt><dd>{money(o.subtotal)}</dd></div>
             <div className="flex justify-between"><dt className="text-stone-500">Discounts</dt><dd>−{money(o.discount)}</dd></div>

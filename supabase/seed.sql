@@ -56,7 +56,9 @@ insert into public.suppliers(name, contact_name, email, phone, address, lead_tim
  ('Beehive Apiary Co.',         'Janet Holt',       'janet@beehiveapiary.example',      '(435) 555-0190', '15 Orchard Ln, Santaquin, UT',     14, 30, 'Local beeswax — small producer'),
  ('Fastener Depot',             'Tyler Brooks',     'tbrooks@fastenerdepot.example',    '(801) 555-0108', '1550 W 2100 S, West Valley, UT',   4,  15, 'Screws, pads, dowels, hangers'),
  ('Summit Packaging',           'Rachel Kim',       'rkim@summitpack.example',          '(208) 555-0163', '300 Industrial Way, Boise, ID',     12, 60, 'Gift boxes, tins, labels, ribbon'),
- ('Provo Hardware Wholesale',   'Sam Peterson',     'sam@provohardware.example',        '(801) 555-0155', '1400 N State St, Provo, UT',       6,  30, 'Brackets, handles, resale tools');
+ ('Provo Hardware Wholesale',   'Sam Peterson',     'sam@provohardware.example',        '(801) 555-0155', '1400 N State St, Provo, UT',       6,  30, 'Brackets, handles, resale tools'),
+ ('Rocky Mountain Timber Co.',  'Brent Olsen',      'orders@rmtimber.example',          '(435) 555-0118', '900 S Main St, Nephi, UT',         4,  30, 'Former oak & pine supplier — cheap quotes, unreliable deliveries'),
+ ('Great Basin Packaging',      'Lisa Tran',        'lisa@greatbasinpack.example',      '(775) 555-0149', '2600 Glendale Ave, Sparks, NV',     7,  30, 'Former gift-box & twine supplier');
 
 -- ---------------------------------------------------------------- items
 -- barcode = 12-digit UPC-A style number with a valid check digit
@@ -255,8 +257,13 @@ insert into sim_supplier select s.id, x.bias, x.sd, x.sp, x.smin, x.rest, x.late
   ('Beehive Apiary Co.',           3.2, 2.2, 0.45, 0.50, false, 0.05),
   ('Fastener Depot',              -0.6, 0.5, 0.02, 0.90, true,  0.03),
   ('Summit Packaging',             3.5, 2.0, 0.15, 0.75, true,  0.25),
-  ('Provo Hardware Wholesale',     0.2, 1.0, 0.08, 0.85, true,  0.08)) x(n, bias, sd, sp, smin, rest, late)
+  ('Provo Hardware Wholesale',     0.2, 1.0, 0.08, 0.85, true,  0.08),
+  ('Rocky Mountain Timber Co.',    5.5, 2.5, 0.40, 0.60, false, 0.05),
+  ('Great Basin Packaging',        3.0, 2.0, 0.35, 0.65, false, 0.05)) x(n, bias, sd, sp, smin, rest, late)
   join public.suppliers s on s.name = x.n;
+-- at the start of the history these items were bought from the two former suppliers
+update public.items set supplier_id = (select id from public.suppliers where name = 'Rocky Mountain Timber Co.') where sku in ('RM-OAK-44', 'RM-PIN-112');
+update public.items set supplier_id = (select id from public.suppliers where name = 'Great Basin Packaging') where sku in ('PK-BOX-LG', 'PK-TWINE-YD');
 
 create temp table sim_arrival (po_id int, arrive date, lines jsonb, final boolean);
 create temp table sim_payment (po_id int, pay_date date);
@@ -345,6 +352,20 @@ begin
       else update public.items set standard_cost = r.val where sku = r.sku; end if;
       perform set_config('app.change_source', '', false);
     end loop;
+
+    -- supplier reviews: drop the two unreliable suppliers (items move to the replacement)
+    if d = v_start + 58 then
+      perform pg_temp.clock(d, 8.5, 'Morgan Reyes');
+      perform public.drop_supplier((select id from public.suppliers where name = 'Rocky Mountain Timber Co.'),
+        'Late on most deliveries (quoted 4 days, often 9+) and short-shipped lumber twice, stalling oak shelf and pine stool builds. Moved oak & pine to Utah Lumber Supply.',
+        (select id from public.suppliers where name = 'Utah Lumber Supply'));
+    end if;
+    if d = v_start + 112 then
+      perform pg_temp.clock(d, 8.5, 'Morgan Reyes');
+      perform public.drop_supplier((select id from public.suppliers where name = 'Great Basin Packaging'),
+        'Missed delivery dates before the wedding rush and shipped partial orders (fill rate under 90%). Consolidated gift boxes & twine with Summit Packaging for better terms (Net 60).',
+        (select id from public.suppliers where name = 'Summit Packaging'));
+    end if;
 
     -- monthly / bi-weekly operating expenses
     if extract(day from d) = 1 then
@@ -724,6 +745,21 @@ begin
   perform public.create_sales_order((select id from public.customers where name = 'Emily Carter'), L_STORE,
     jsonb_build_array(jsonb_build_object('item_id', (select id from public.items where sku='TTC-CB-WAL'), 'qty', 1)),
     'WEB', 0, t + 1, 'Pickup order');
+  -- give web pickup orders realistic pickup times (store hours 9–6)
+  update public.sales_orders set pickup_time = (time '10:00' + (floor(random() * 15) * interval '30 minutes'))::time
+   where source = 'WEB' and pickup_time is null;
+  -- receipts e-mailed / texted to customers who gave contact details
+  update public.sales_orders o set receipt_email = cu.email
+    from public.customers cu where cu.id = o.customer_id and o.source = 'POS' and cu.email is not null and random() < 0.7;
+  -- monthly subscriptions (subscriber discount from settings)
+  perform set_config('app.sim_user', 'Jordan Lee', false);
+  perform public.create_subscription((select id from public.customers where name = 'Emily Carter'), L_STORE,
+    jsonb_build_array(jsonb_build_object('item_id', (select id from public.items where sku='TTC-BB-4OZ'), 'qty', 2),
+                      jsonb_build_object('item_id', (select id from public.items where sku='RM-OIL-16'), 'qty', 1)),
+    least(extract(day from t + 10)::int, 28), time '14:00');
+  perform public.create_subscription((select id from public.customers where name = 'Hannah Whitaker'), L_STORE,
+    jsonb_build_array(jsonb_build_object('item_id', (select id from public.items where sku='TTC-BB-4OZ'), 'qty', 3)),
+    least(extract(day from t + 20)::int, 28), time '11:30');
 end $$;
 
 -- morning shelf top-up at the store so the POS starts the day stocked
