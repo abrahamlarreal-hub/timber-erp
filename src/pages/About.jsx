@@ -1,4 +1,4 @@
-import { Info, Database, Bot, Code2, Radio, ScanLine, ShieldCheck, GitBranch, Sparkles } from 'lucide-react'
+import { Info, Database, Bot, Code2, Radio, ScanLine, ShieldCheck, GitBranch, Sparkles, Mic } from 'lucide-react'
 import { Card, PageHeader } from '../components/ui.jsx'
 
 const Row = ({ icon: Icon, title, children }) => (
@@ -15,7 +15,8 @@ export default function About() {
             <Row icon={Bot} title="AI coding tool: Claude Code (Anthropic)">Generated the database schema, business logic functions, seed-data simulator and React front end from our requirements. Every feature was then tested and verified by the team against hand calculations (see “How we verified it”).</Row>
             <Row icon={Database} title="Database: Supabase (PostgreSQL 15+)">Tables, views and PL/pgSQL functions hold all business logic so every transaction is atomic. Supabase Auth handles logins; Row Level Security separates employees from customers.</Row>
             <Row icon={Radio} title="Realtime: Supabase Realtime">Database changes stream to every logged-in browser, so a sale on one screen updates inventory, dashboards and reports on all others within a second.</Row>
-            <Row icon={Code2} title="Front end: React 18 + Vite + Tailwind CSS">Charts with Recharts, data caching with TanStack Query, hosted as a static site (Vercel/Netlify).</Row>
+            <Row icon={Code2} title="Front end: React 18 + Vite + Tailwind CSS">Charts with Recharts, data caching with TanStack Query, code on GitHub, hosted on Netlify (every push rebuilds the live site).</Row>
+            <Row icon={Mic} title="Separate AI agent: JARVIS (our own Python assistant)">A standalone assistant the team built in Python with Claude Code, run from a team laptop. Its <code>connect_erp.py</code> module signs in to this ERP with a normal staff login (never a database secret key), so it can only see and do what an employee can, and every action it takes is recorded under that user's name. It also connects to Gmail and Google, and has a hands-free voice mode.</Row>
             <Row icon={ScanLine} title="Barcodes: JsBarcode + ZXing">Code 128 labels are generated and printed in the app; scanning works with any USB/Bluetooth keyboard-wedge scanner or a phone/laptop camera (ZXing decoder).</Row>
           </div>
         </Card>
@@ -23,7 +24,7 @@ export default function About() {
           <ol className="list-decimal space-y-2 pl-5 text-sm text-stone-700">
             <li><b>Sales (POS / Sales Orders / Portal)</b> → fulfillment relieves inventory at weighted-average cost and posts Revenue, Discounts, Sales Tax, COGS and Cash/A-R to the general ledger.</li>
             <li><b>Inventory</b> is a perpetual ledger: every movement (sale, return, receipt, transfer, adjustment, production issue/receipt) is a row in <code>inv_txns</code> with its unit cost.</li>
-            <li><b>Demand forecast</b> reads the same ledger weekly, back-tests three forecasting methods and flags items that will run out before their lead time.</li>
+            <li><b>Demand forecast</b> reads the same ledger weekly, back-tests four forecasting methods (incl. a wedding &amp; holiday seasonal calendar) and flags items that will run out before their lead time.</li>
             <li><b>Replenishment</b> reads that ledger: 180-day usage → average & standard deviation → safety stock, reorder point, EOQ, periodic order-up-to level.</li>
             <li><b>MRP</b> takes confirmed sales orders, explodes them through the BOMs level by level, nets on-hand and open POs/production orders, and offsets by lead time to plan buys and builds.</li>
             <li><b>Purchasing</b> receipts raise inventory, update weighted-average cost, and create payables due per supplier terms; the <b>supplier scorecard</b> is computed from that PO history.</li>
@@ -35,7 +36,7 @@ export default function About() {
         <Card title="Ask Timber assistant (two modes)" className="lg:col-span-2">
           <div className="grid gap-4 text-sm text-stone-700 md:grid-cols-2">
             <Row icon={Sparkles} title="Quick answers — rule-based, free">Nine preset manager questions (what to reorder, MRP buys/builds, late POs, backorders, supplier risk, sales vs last month, cash outlook, production quality). Each answer is computed instantly from the database with fixed rules — no AI involved — and reorder/MRP answers can be turned into orders with one approval.</Row>
-            <Row icon={Bot} title="Ask AI — Claude Opus 5.5 (Anthropic API)">Free-form questions. A Supabase Edge Function (<code>ask-timber</code>) holds the API key and gives Claude 12 read-only tools (overview, inventory policy, stock by location, MRP, supplier scorecard, open POs/SOs, P&amp;L + turnover, cash forecast, sales report, demand history, production) plus <code>propose_orders</code>. Tools run with the signed-in employee's permissions; proposals are only created when a person clicks Approve. Customers can't use it.</Row>
+            <Row icon={Bot} title="Ask AI — Claude Opus 5.5 (Anthropic API) · built, currently switched off">Free-form questions (hidden until an API key is added — we use JARVIS as our AI agent instead). A Supabase Edge Function (<code>ask-timber</code>) holds the API key and gives Claude 12 read-only tools (overview, inventory policy, stock by location, MRP, supplier scorecard, open POs/SOs, P&amp;L + turnover, cash forecast, sales report, demand history, production) plus <code>propose_orders</code>. Tools run with the signed-in employee's permissions; proposals are only created when a person clicks Approve. Customers can't use it.</Row>
           </div>
           <div className="mt-4 rounded-lg bg-stone-50 p-3 text-xs text-stone-600">
             <b>Turn on AI mode:</b> (1) console.anthropic.com → Billing → add credits (≈5–10¢ per question) and set a monthly limit → API keys → create key.
