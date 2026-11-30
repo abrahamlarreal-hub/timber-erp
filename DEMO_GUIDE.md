@@ -27,10 +27,14 @@ logged-in user) sees the same numbers instantly. Nothing on any report is typed 
 (Fewer people? Combine rows. Everyone should be able to do POS → Inventory → Financials.)
 
 ## Pre-demo checklist
-- [ ] Night before: run `setup/00_reset.sql` then `setup/01_full_setup.sql` so history ends yesterday.
-- [ ] Print a label sheet (Barcode Labels → "1 of each" → Print) and stick a few on real objects.
+- [ ] **Keep Supabase awake:** free projects pause after ~7 days with no use. Log in to the site every few days, and open Supabase the day before to confirm the project says *Healthy* (if *Paused*, click **Restore** — takes ~5 min).
+- [ ] **Night before:** run `setup/00_reset.sql` then `setup/01_full_setup.sql` in the SQL Editor of the project whose address is `sfdzalibeqhfxvkqoosc` (NOT "DR WRIGHT PART 2"). This loads 6+ months of sales history (summer wedding and holiday bumps) ending yesterday — required by the assignment, and it's what makes ROP, EOQ, forecasts, turnover and the scorecard meaningful. Logins come back with the same password.
+- [ ] After the reset, log in as manager and check: Financials → General ledger trial balance $0.00; Demand Forecast climbs into December; Replenishment shows ROP/EOQ for every item.
+- [ ] Print `demo/barcode-labels.pdf` (or Barcode Labels → "1 of each" → Print) and stick a few on real objects (a board, a tin, a box). Bring the sheet.
 - [ ] Test the phone camera scanner on the **deployed https** site, and the USB scanner if you have one.
 - [ ] Two laptops: one logged in as `sales@…` (POS), one as `manager@…` (Action Center / Inventory), plus a phone as the customer `emily.carter@…`.
+- [ ] **Rehearse realtime once on the live site:** sell an item on laptop A (POS) while laptop B has Inventory open — B's on-hand drops and a toast appears without refreshing.
+- [ ] If Jarvis (your separate AI agent) is part of the demo, give it the `sales@…` login (or `manager@…` if it must change prices), never a Supabase secret key, and practise one task with it. Mention it on About / Tech Stack as a tool you used.
 - [ ] Dress professionally. Close other tabs. Zoom browser to ~110% for the projector.
 
 ---

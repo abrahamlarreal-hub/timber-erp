@@ -8,6 +8,8 @@
   # Public (browser-safe) Supabase settings for this project.
   VITE_SUPABASE_URL = "https://sfdzalibeqhfxvkqoosc.supabase.co"
   VITE_SUPABASE_ANON_KEY = "sb_publishable_2Vbf4g02BPINcm00TI2NFA_XDGd5eIp"
+  # Set to "true" after adding ANTHROPIC_API_KEY to Supabase Edge Function secrets, to show the "Ask AI" tab
+  VITE_AI_ENABLED = "false"
 
 [[redirects]]
   from = "/*"

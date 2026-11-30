@@ -172,6 +172,8 @@ const STARTERS = [
 export default function Assistant() {
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState('quick')
+  // The Claude-powered tab only shows when VITE_AI_ENABLED=true (set in netlify.toml once the API key is added)
+  const aiOn = import.meta.env.VITE_AI_ENABLED === 'true'
   const [msgs, setMsgs] = useState([]) // {role:'user'|'assistant', text, proposal(s), kind, tools}
   const [history, setHistory] = useState([]) // exact API history for AI follow-ups
   const [input, setInput] = useState('')
@@ -192,7 +194,7 @@ export default function Assistant() {
     setInput('')
     const it = matchQuick(qText)
     if (!it) {
-      setMsgs((m) => [...m, { role: 'user', text: qText, kind: 'quick' }, { role: 'assistant', kind: 'quick', text: `${note ? note + '\n' : ''}I can't answer that one in free mode. Try asking about: **reorders, MRP, backorders, late POs, suppliers, sales, cash or production quality** — or turn on AI mode for any question.` }])
+      setMsgs((m) => [...m, { role: 'user', text: qText, kind: 'quick' }, { role: 'assistant', kind: 'quick', text: `${note ? note + '\n' : ''}I can't answer that one in free mode. Try asking about: **reorders, MRP, backorders, late POs, suppliers, sales, cash or production quality** ${aiOn ? ' — or switch to Ask AI for any question.' : ' — or tap one of the questions below.'}` }])
       return
     }
     setMsgs((m) => [...m, { role: 'user', text: qText, kind: 'quick' }]); setBusy(true)
@@ -243,12 +245,12 @@ export default function Assistant() {
             <button title="New conversation" onClick={reset} className="rounded p-1.5 text-stone-400 hover:bg-stone-100"><RotateCcw className="h-4 w-4" /></button>
             <button onClick={() => setOpen(false)} className="rounded p-1.5 text-stone-400 hover:bg-stone-100"><X className="h-5 w-5" /></button>
           </div>
-          <div className="grid grid-cols-2 gap-1 border-b border-stone-100 p-2">
+          {aiOn && <div className="grid grid-cols-2 gap-1 border-b border-stone-100 p-2">
             {[['quick', 'Quick answers', 'Free · rule-based', ListChecks], ['ai', 'Ask AI', 'Claude Opus 5.5 · any question', Zap]].map(([k, l, s, Icon]) => (
               <button key={k} onClick={() => setMode(k)} className={cx('rounded-lg px-3 py-2 text-left', mode === k ? 'bg-brand-50 ring-1 ring-brand-200' : 'hover:bg-stone-50')}>
                 <div className="flex items-center gap-1.5 text-sm font-medium"><Icon className="h-3.5 w-3.5" />{l}</div><div className="text-[11px] text-stone-500">{s}</div>
               </button>))}
-          </div>
+          </div>}
 
           <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
             {msgs.length === 0 && (mode === 'quick' ? (
