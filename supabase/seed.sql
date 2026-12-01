@@ -58,7 +58,13 @@ insert into public.suppliers(name, contact_name, email, phone, address, lead_tim
  ('Summit Packaging',           'Rachel Kim',       'rkim@summitpack.example',          '(208) 555-0163', '300 Industrial Way, Boise, ID',     12, 60, 'Gift boxes, tins, labels, ribbon'),
  ('Provo Hardware Wholesale',   'Sam Peterson',     'sam@provohardware.example',        '(801) 555-0155', '1400 N State St, Provo, UT',       6,  30, 'Brackets, handles, resale tools'),
  ('Rocky Mountain Timber Co.',  'Brent Olsen',      'orders@rmtimber.example',          '(435) 555-0118', '900 S Main St, Nephi, UT',         4,  30, 'Former oak & pine supplier — cheap quotes, unreliable deliveries'),
- ('Great Basin Packaging',      'Lisa Tran',        'lisa@greatbasinpack.example',      '(775) 555-0149', '2600 Glendale Ave, Sparks, NV',     7,  30, 'Former gift-box & twine supplier');
+ ('Great Basin Packaging',      'Lisa Tran',        'lisa@greatbasinpack.example',      '(775) 555-0149', '2600 Glendale Ave, Sparks, NV',     7,  30, 'Former gift-box & twine supplier'),
+ ('Intermountain Hardwoods',    'Owen Pratt',       'owen@intermountainhw.example',     '(801) 555-0134', '455 S 1600 W, Lindon, UT',          3,  15, 'Back-up hardwood yard — 3-day local delivery, ~12% higher price'),
+ ('Salt Lake Box & Label',      'Priya Shah',       'orders@slboxlabel.example',        '(801) 555-0186', '2780 S 3600 W, West Valley, UT',    4,  30, 'Back-up packaging — small runs in 4 days, ~15% higher price');
+update public.suppliers set is_backup = true, backup_reason = 'Local hardwood yard 15 minutes from the workshop. Quotes 3-day delivery (Wasatch quotes 7) and keeps kiln-dried walnut, maple and cherry in stock. Costs ~12% more, so we only use it when Wasatch is late or sold out during the wedding and holiday peaks.'
+ where name = 'Intermountain Hardwoods';
+update public.suppliers set is_backup = true, backup_reason = 'Summit Packaging (Boise) quotes 12 days and is often late. Salt Lake Box & Label prints small runs of boxes, tins and labels in 4 days. Costs ~15% more, so it covers late Summit shipments and holiday gift-set spikes instead of replacing Summit (Net 60 terms).'
+ where name = 'Salt Lake Box & Label';
 
 -- ---------------------------------------------------------------- items
 -- barcode = 12-digit UPC-A style number with a valid check digit
@@ -259,11 +265,26 @@ insert into sim_supplier select s.id, x.bias, x.sd, x.sp, x.smin, x.rest, x.late
   ('Summit Packaging',             3.5, 2.0, 0.15, 0.75, true,  0.25),
   ('Provo Hardware Wholesale',     0.2, 1.0, 0.08, 0.85, true,  0.08),
   ('Rocky Mountain Timber Co.',    5.5, 2.5, 0.40, 0.60, false, 0.05),
-  ('Great Basin Packaging',        3.0, 2.0, 0.35, 0.65, false, 0.05)) x(n, bias, sd, sp, smin, rest, late)
+  ('Great Basin Packaging',        3.0, 2.0, 0.35, 0.65, false, 0.05),
+  ('Intermountain Hardwoods',     -0.4, 0.6, 0.03, 0.95, true,  0.03),
+  ('Salt Lake Box & Label',       -0.3, 0.7, 0.05, 0.90, true,  0.05)) x(n, bias, sd, sp, smin, rest, late)
   join public.suppliers s on s.name = x.n;
 -- at the start of the history these items were bought from the two former suppliers
 update public.items set supplier_id = (select id from public.suppliers where name = 'Rocky Mountain Timber Co.') where sku in ('RM-OAK-44', 'RM-PIN-112');
 update public.items set supplier_id = (select id from public.suppliers where name = 'Great Basin Packaging') where sku in ('PK-BOX-LG', 'PK-TWINE-YD');
+-- which back-up supplier can step in for which items
+insert into public.supplier_backups(item_id, backup_supplier_id, cost_premium_pct, reason)
+select i.id, s.id, x.prem, x.why from (values
+  ('RM-WAL-84',   'Intermountain Hardwoods', 12, 'Walnut sells out at Wasatch before weddings and Christmas'),
+  ('RM-MAP-84',   'Intermountain Hardwoods', 12, 'Maple is our highest-volume lumber — a late Wasatch truck stops cutting-board builds'),
+  ('RM-CHR-44',   'Intermountain Hardwoods', 12, 'Cherry boards are made to order for catering events'),
+  ('PK-BOX-LG',   'Salt Lake Box & Label',   15, 'Gift boxes gate every gift set; Summit is 12+ days'),
+  ('PK-TIN-4OZ',  'Salt Lake Box & Label',   15, 'Board butter cannot ship without tins'),
+  ('PK-LABEL',    'Salt Lake Box & Label',   15, 'Every finished product needs a label'),
+  ('PK-CORK-4',   'Salt Lake Box & Label',   15, 'New coaster line — Summit has long lead times on cork'),
+  ('RM-SCREW-1',  'Provo Hardware Wholesale', 5, 'Fasteners are cheap but stop production if we run out'),
+  ('RM-FEET-4',   'Provo Hardware Wholesale', 5, 'Rubber feet go on every cutting board')
+) x(sku, sup, prem, why) join public.items i on i.sku = x.sku join public.suppliers s on s.name = x.sup;
 
 create temp table sim_arrival (po_id int, arrive date, lines jsonb, final boolean);
 create temp table sim_payment (po_id int, pay_date date);
@@ -697,6 +718,35 @@ begin
         end if;
       end if;
     end loop;
+
+    -- back-up suppliers step in: a primary PO is 2+ days late and we're running out
+    for r in select po.id as po_id, po.number, po.expected_date, sp.name as sup, pl.item_id, pl.qty_ordered - pl.qty_received as open_qty,
+                    b.backup_supplier_id, bs.lead_time_days as b_lt
+               from public.purchase_orders po join public.po_lines pl on pl.po_id = po.id
+               join public.suppliers sp on sp.id = po.supplier_id
+               join public.supplier_backups b on b.item_id = pl.item_id
+               join public.suppliers bs on bs.id = b.backup_supplier_id
+               join public.v_item_stock st on st.item_id = pl.item_id
+              where po.status in ('Sent', 'Partially Received') and po.expected_date <= d - 2 and po.covers_po_id is null
+                and pl.qty_ordered > pl.qty_received and b.backup_supplier_id <> po.supplier_id
+                and not exists (select 1 from public.purchase_orders x where x.covers_po_id = po.id)
+                and st.on_hand < (pl.qty_ordered - pl.qty_received) * 1.2 loop
+      v_id := public.create_backup_po(r.item_id, r.open_qty, r.backup_supplier_id,
+                format('%s from %s is %s days late and stock is low', r.number, r.sup, d - r.expected_date), r.po_id);
+      insert into sim_arrival select v_id, d + greatest(1, r.b_lt - floor(random() * 2)::int + case when random() < 0.1 then 1 else 0 end),
+             jsonb_agg(jsonb_build_object('po_line_id', id, 'qty', qty_ordered)), true from public.po_lines where po_id = v_id;
+    end loop;
+    -- primary at capacity during the peaks
+    for r in select * from (values
+        (v_start + 38,  'RM-WAL-84', 'Intermountain Hardwoods', 240, 'Wasatch Hardwoods at capacity in the wedding rush — could not ship walnut for 2 weeks'),
+        (v_start + 45,  'PK-BOX-LG', 'Salt Lake Box & Label',   150, 'Summit Packaging at capacity (wedding-favor season) — 3-week backlog on gift boxes'),
+        (v_start + 186, 'RM-MAP-84', 'Intermountain Hardwoods', 300, 'Wasatch Hardwoods at capacity with holiday orders — maple allocation cut'),
+        (v_start + 190, 'PK-TIN-4OZ','Salt Lake Box & Label',   400, 'Summit Packaging at capacity before Black Friday — tins backordered')
+      ) x(on_date, sku, sup, q, why) where x.on_date = d loop
+      v_id := public.create_backup_po((select id from public.items where sku = r.sku), r.q, (select id from public.suppliers where name = r.sup), r.why);
+      insert into sim_arrival select v_id, d + greatest(1, (select lead_time_days from public.suppliers where name = r.sup) - floor(random() * 2)::int),
+             jsonb_agg(jsonb_build_object('po_line_id', id, 'qty', qty_ordered)), true from public.po_lines where po_id = v_id;
+    end loop;
   end loop;
 
   raise notice 'Simulated % POS sales from % to %', v_cnt, v_start, v_end;
@@ -731,6 +781,15 @@ begin
   perform public.create_sales_order((select id from public.customers where name = 'Sundance Mountain Gifts'), L_WH,
     jsonb_build_array(jsonb_build_object('item_id', (select id from public.items where sku='TTC-CST-WAL'), 'qty', 60, 'discount_pct', 15)),
     'SO', 0, t + 18, 'Coaster sets for holiday display');
+  -- overdue order for the new coaster sets — no stock yet, so it sits on backorder
+  perform set_config('app.sim_now', (now() - interval '5 days')::text, false);
+  perform public.create_sales_order((select id from public.customers where name = 'Orem Home & Hearth'), L_WH,
+    jsonb_build_array(jsonb_build_object('item_id', (select id from public.items where sku='TTC-CST-WAL'), 'qty', 24, 'discount_pct', 15)),
+    'SO', 0, t - 2, 'Coaster sets for store opening — promised for last week');
+  perform set_config('app.sim_now', '', false);
+  perform public.create_sales_order((select id from public.customers where name = 'Jacob Nielsen'), L_STORE,
+    jsonb_build_array(jsonb_build_object('item_id', (select id from public.items where sku='TTC-CST-WAL'), 'qty', 2)),
+    'WEB', 0, t, 'Pickup order');
   perform set_config('app.sim_now', (now() - interval '6 days')::text, false);
   perform set_config('app.sim_user', 'Morgan Reyes', false);
   declare v_po int;

@@ -5,7 +5,7 @@ import { Landmark, Plus } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
 import { useRpcQuery, useAction } from '../lib/hooks'
 import { money, money0, pct, num, isoDate, addDays, fmtDateTime, qty, fmtShort } from '../lib/format'
-import { Card, PageHeader, Tabs, DateRange, Stat, Table, Spinner, Explain, Button, Modal, Field, Select, Input, cx } from '../components/ui.jsx'
+import { Card, PageHeader, Tabs, DateRange, Stat, Table, Spinner, Explain, Button, Modal, Field, Select, Input, Badge, cx } from '../components/ui.jsx'
 
 const COLORS = ['#7a5632', '#2f7a55', '#c2a47a', '#0ea5e9', '#a855f7', '#f59e0b', '#64748b']
 
@@ -15,12 +15,13 @@ export default function Financials() {
   return (
     <>
       <PageHeader icon={Landmark} title="Financial Reporting" subtitle="Profit & loss, inventory valuation and turnover — computed live from the general ledger and inventory transactions" />
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'pnl', label: 'Profit & Loss' }, { value: 'valuation', label: 'Inventory valuation' }, { value: 'turnover', label: 'Inventory turnover' }, { value: 'cash', label: 'Cash-flow forecast' }, { value: 'prices', label: 'Price & cost history' }, { value: 'gl', label: 'General ledger' }]} />
-      {!['valuation', 'cash', 'prices'].includes(tab) && <Card className="mb-5"><DateRange from={r.from} to={r.to} onChange={(from, to) => setR({ from, to })} /></Card>}
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'pnl', label: 'Profit & Loss' }, { value: 'valuation', label: 'Inventory valuation' }, { value: 'turnover', label: 'Inventory turnover' }, { value: 'cash', label: 'Cash-flow forecast' }, { value: 'daily', label: 'Daily transactions' }, { value: 'prices', label: 'Price & cost history' }, { value: 'gl', label: 'General ledger' }]} />
+      {!['valuation', 'cash', 'prices', 'daily'].includes(tab) && <Card className="mb-5"><DateRange from={r.from} to={r.to} onChange={(from, to) => setR({ from, to })} /></Card>}
       {tab === 'pnl' && <PnL r={r} />}
       {tab === 'valuation' && <Valuation />}
       {tab === 'turnover' && <Turnover r={r} />}
       {tab === 'cash' && <CashForecast />}
+      {tab === 'daily' && <DailyTransactions />}
       {tab === 'prices' && <PriceHistory />}
       {tab === 'gl' && <Ledger r={r} />}
     </>
@@ -306,6 +307,102 @@ export function PriceHistory() {
       </Card>
       <Explain title="How price history is captured">
         <p>A database trigger records every change to an item's <b>selling price</b>, <b>purchase (standard) cost</b> and <b>weighted-average cost</b>: old value, new value, when, who, and why (a manual edit's reason, or the purchase order whose receipt set a new supplier cost). <b>Production cost</b> comes from each completed production order's rolled-up component cost. Use it to see how supplier increases flow into average cost and margin, and when prices were raised to protect margin.</p>
+      </Explain>
+    </div>
+  )
+}
+
+// Normal balance of each account: 'D' = a debit makes it go UP (assets, expenses, contra-revenue); 'C' = a credit makes it go UP
+const ACCT = {
+  'Cash': ['D', 'Asset'], 'Accounts Receivable': ['D', 'Asset'], 'Inventory': ['D', 'Asset'], 'Work in Process': ['D', 'Asset'],
+  'Accounts Payable': ['C', 'Liability'], 'Sales Tax Payable': ['C', 'Liability'], 'Customer Deposits': ['C', 'Liability'], 'Store Credit Liability': ['C', 'Liability'],
+  "Owner's Equity": ['C', 'Equity'], 'Sales Revenue': ['C', 'Revenue'],
+  'Sales Discounts': ['D', 'Contra-revenue'], 'Sales Returns & Allowances': ['D', 'Contra-revenue'],
+  'Cost of Goods Sold': ['D', 'Expense'], 'Wages': ['D', 'Expense'], 'Inventory Shrinkage & Adjustments': ['D', 'Expense'], 'Production Scrap': ['D', 'Expense'],
+  'Rent': ['D', 'Expense'], 'Utilities': ['D', 'Expense'], 'Marketing': ['D', 'Expense'], 'Other Operating Expense': ['D', 'Expense'],
+}
+// the accounts shown as columns, in statement order
+const DAILY_COLS = ['Cash', 'Accounts Receivable', 'Inventory', 'Work in Process', 'Sales Tax Payable', "Owner's Equity", 'Sales Revenue', 'Sales Discounts', 'Sales Returns & Allowances', 'Cost of Goods Sold', 'Inventory Shrinkage & Adjustments', 'Wages']
+const KIND = { opening: 'Opening balance', tax: 'Sales tax paid', sales_order: 'Sale', return: 'Return', purchase_order: 'Purchase', po_receipt: 'Receipt', supplier_payment: 'Supplier payment', production_order: 'Production', adjustment: 'Inventory adjustment', expense: 'Expense', inventory: 'Inventory' }
+const effect = (acct, debit, credit) => { const [side] = ACCT[acct] || ['D']; return side === 'D' ? debit - credit : credit - debit } // + = account increased
+
+export function DailyTransactions() {
+  const [day, setDay] = useState(isoDate())
+  const [focus, setFocus] = useState('')
+  const { data: rows = [], isLoading } = useQuery({ queryKey: ['gl_day', day], queryFn: () => sel(supabase.from('gl_entries').select('*').gte('ts', day).lt('ts', addDays(day, 1)).order('id').limit(5000)) })
+  // one transaction = all ledger lines for the same document (sale, receipt, return…) posted that day
+  const txns = (() => {
+    const m = new Map()
+    rows.forEach((g) => {
+      const k = g.ref_type && g.ref_id ? `${g.ref_type}:${g.ref_id}` : `memo:${g.memo}`
+      if (!m.has(k)) m.set(k, { k, ts: g.ts, ref_type: g.ref_type, memo: g.memo, lines: [], eff: {} })
+      const t = m.get(k); t.lines.push(g)
+      t.eff[g.account] = (t.eff[g.account] || 0) + effect(g.account, Number(g.debit), Number(g.credit))
+    })
+    return [...m.values()].filter((t) => !focus || Math.abs(t.eff[focus] || 0) > 0.004)
+  })()
+  const totals = {}; txns.forEach((t) => Object.entries(t.eff).forEach(([a, v]) => { totals[a] = (totals[a] || 0) + v }))
+  const others = Object.keys(totals).filter((a) => !DAILY_COLS.includes(a))
+  const cols = [...DAILY_COLS, ...others]
+  const Cell = ({ v }) => (Math.abs(v || 0) < 0.005 ? <span className="text-stone-200">·</span>
+    : <span className={cx('whitespace-nowrap tabular-nums', v > 0 ? 'text-emerald-700' : 'text-orange-700')}>{v > 0 ? '▲' : '▼'} {money(Math.abs(v))}</span>)
+  return (
+    <div className="space-y-5">
+      <Card>
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="Day"><Input type="date" value={day} max={isoDate()} onChange={(e) => setDay(e.target.value)} /></Field>
+          <div className="flex gap-1 pb-0.5">
+            <Button size="sm" variant="secondary" onClick={() => setDay(addDays(day, -1))}>← Previous day</Button>
+            <Button size="sm" variant="secondary" disabled={day >= isoDate()} onClick={() => setDay(addDays(day, 1))}>Next day →</Button>
+            <Button size="sm" variant="ghost" onClick={() => setDay(isoDate())}>Today</Button>
+          </div>
+          <Field label="Only transactions that touch"><Select className="w-64" value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="Any account" options={cols.map((a) => ({ value: a, label: a }))} /></Field>
+          <span className="pb-2 text-xs text-stone-500"><span className="text-emerald-700">▲ increase</span> · <span className="text-orange-700">▼ decrease</span> in the account's balance</span>
+        </div>
+      </Card>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
+        {DAILY_COLS.map((a) => (
+          <button key={a} onClick={() => setFocus(focus === a ? '' : a)} className={cx('rounded-xl border bg-white p-3 text-left shadow-sm hover:border-brand-300', focus === a ? 'border-brand-500 ring-1 ring-brand-300' : 'border-stone-200')}>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-stone-500">{a}</div>
+            <div className="mt-1 text-lg font-semibold"><Cell v={totals[a] || 0} /></div>
+            <div className="text-[10px] text-stone-400">{ACCT[a]?.[1]} · net change today</div>
+          </button>
+        ))}
+      </div>
+      <Card padded={false} title={`${txns.length} transactions on ${new Date(day + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}`}
+        subtitle="Each row is one business event (a sale, receipt, return, payment…) and how it moved each account. The bottom row is the day's net change.">
+        {isLoading ? <Spinner /> : (
+          <div className="max-h-[65vh] overflow-auto">
+            <table className="min-w-full text-xs">
+              <thead className="sticky top-0 z-[1] bg-stone-50"><tr>
+                <th className="th sticky left-0 z-[2] bg-stone-50">Time · transaction</th>
+                {cols.map((a) => <th key={a} className="th text-right"><span className="block max-w-[92px] whitespace-normal leading-tight">{a}</span></th>)}
+              </tr></thead>
+              <tbody className="divide-y divide-stone-100 bg-white">
+                {txns.length === 0 && <tr><td colSpan={cols.length + 1} className="px-3 py-8 text-center text-sm text-stone-400">No transactions on this day{focus ? ` touching ${focus}` : ''}.</td></tr>}
+                {txns.map((t) => (
+                  <tr key={t.k} className="hover:bg-stone-50">
+                    <td className="td sticky left-0 bg-white">
+                      <div className="flex items-center gap-1.5"><span className="text-stone-400">{new Date(t.ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span><Badge>{KIND[t.ref_type] || 'Journal'}</Badge></div>
+                      <div className="max-w-[230px] truncate font-medium" title={t.lines.map((l) => l.memo).filter((v, i, a) => a.indexOf(v) === i).join(' · ')}>{t.memo}</div>
+                    </td>
+                    {cols.map((a) => <td key={a} className="td text-right"><Cell v={t.eff[a]} /></td>)}
+                  </tr>
+                ))}
+              </tbody>
+              {txns.length > 0 && <tfoot className="sticky bottom-0 bg-stone-100 font-semibold"><tr>
+                <td className="td sticky left-0 bg-stone-100">Net change for the day</td>
+                {cols.map((a) => <td key={a} className="td text-right"><Cell v={totals[a]} /></td>)}
+              </tr></tfoot>}
+            </table>
+          </div>
+        )}
+      </Card>
+      <Explain title="How to read this — debits, credits and why each account moves">
+        <p><b>Assets</b> (Cash, Accounts Receivable, Inventory, Work in Process) and <b>expenses</b> (Cost of Goods Sold, Wages, Shrinkage) go <b>up with a debit</b>. <b>Liabilities</b> (Sales Tax Payable, Accounts Payable, Store Credit), <b>Owner's Equity</b> and <b>Sales Revenue</b> go <b>up with a credit</b>. <b>Sales Discounts</b> and <b>Sales Returns &amp; Allowances</b> are contra-revenue: they go up with a debit and reduce net sales.</p>
+        <p><b>A POS sale:</b> Cash ▲ (total paid), Sales Revenue ▲ (list price), Sales Discounts ▲ (any discount), Sales Tax Payable ▲ (tax we owe the state), and at cost: Cost of Goods Sold ▲, Inventory ▼. <b>A wholesale order</b> does the same with Accounts Receivable ▲ instead of Cash, and Cash ▲ / A/R ▼ when the customer pays.</p>
+        <p><b>A return:</b> Sales Returns &amp; Allowances ▲, Sales Tax Payable ▼, Cash or A/R ▼ (refund), Inventory ▲, COGS ▼. <b>A PO receipt:</b> Inventory ▲, Accounts Payable ▲; paying the supplier: A/P ▼, Cash ▼. <b>Production:</b> starting moves Inventory ▼ → Work in Process ▲; finishing moves WIP ▼ → Inventory ▲ (scrap to Production Scrap). <b>Cycle count / damage:</b> Inventory ▼, Inventory Shrinkage &amp; Adjustments ▲. <b>Payroll:</b> Wages ▲, Cash ▼. <b>Owner investment:</b> Cash ▲, Owner's Equity ▲.</p>
+        <p>Every row balances: total debits = total credits, which is why the trial balance is always $0.00.</p>
       </Explain>
     </div>
   )

@@ -4,8 +4,9 @@ import { Building2, Plus, Pencil, Phone, Mail, UserX, RotateCcw } from 'lucide-r
 import { supabase, sel, rpc } from '../lib/supabase'
 import { useAction, useSuppliers, useItems } from '../lib/hooks'
 import { useAuth } from '../lib/auth.jsx'
-import { money, fmtDate, pct, num, daysBetween } from '../lib/format'
-import { Button, Card, PageHeader, Table, Modal, Field, Input, Textarea, Badge, StatusBadge, Explain, Select, cx } from '../components/ui.jsx'
+import { money, fmtDate, pct, num, daysBetween, qty, isoDate, addDays } from '../lib/format'
+import { Button, Card, PageHeader, Table, Modal, Field, Input, Textarea, Badge, StatusBadge, Explain, Select, Tabs, cx } from '../components/ui.jsx'
+import { productImage } from '../lib/productArt'
 
 const ratingColor = { Keep: 'border-emerald-300 bg-emerald-50', Watch: 'border-amber-300 bg-amber-50', Replace: 'border-red-300 bg-red-50', New: 'border-stone-200 bg-white' }
 
@@ -24,7 +25,9 @@ export default function Suppliers() {
   const items = useItems().data || []
   const { isManager } = useAuth()
   const info = Object.fromEntries(sups.map((x) => [x.id, x]))
-  const cards = all.filter((c) => c.active)
+  const cards = all.filter((c) => c.active && !info[c.supplier_id]?.is_backup)
+  const [tab, setTab] = useState('primary')
+  const [skus, setSkus] = useState(null)
   const former = all.filter((c) => !c.active).map((c) => ({ ...c, dropped_at: info[c.supplier_id]?.dropped_at, drop_reason: info[c.supplier_id]?.drop_reason }))
     .sort((a, b) => String(b.dropped_at).localeCompare(String(a.dropped_at)))
   const [edit, setEdit] = useState(null)
@@ -35,6 +38,8 @@ export default function Suppliers() {
     <>
       <PageHeader icon={Building2} title="Suppliers & Scorecard" subtitle="Every measure is computed from purchase order history — receipts vs. expected dates, quantities, and payments."
         actions={<Button onClick={() => setEdit({})}><Plus className="h-4 w-4" />Add supplier</Button>} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'primary', label: `Scorecard (${cards.length})` }, { value: 'backup', label: `Back-up suppliers (${all.filter((c) => c.active && info[c.supplier_id]?.is_backup).length})` }]} />
+      {tab === 'backup' ? <BackupSuppliers all={all} info={info} items={items} onSkus={setSkus} /> : <>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {cards.map((c) => (
           <div key={c.supplier_id} className={cx('rounded-xl border-2 p-4 shadow-sm', ratingColor[c.rating])}>
@@ -60,7 +65,7 @@ export default function Suppliers() {
               </div>
               <div className="flex justify-between text-xs text-stone-500"><span>{c.pos_received} POs received · {c.pos_open} open{c.pos_late_open ? ` (${c.pos_late_open} late)` : ''}</span><span>Spend {money(c.total_spend)}</span></div>
               <div className="flex items-center justify-between border-t border-black/5 pt-2 text-xs text-stone-500">
-                <span>Supplies {items.filter((i) => i.supplier_id === c.supplier_id).length} SKUs</span>
+                <button className="font-medium text-brand-700 hover:underline" onClick={() => setSkus(c)}>Supplies {items.filter((i) => i.supplier_id === c.supplier_id).length} SKUs →</button>
                 {isManager && <button className="flex items-center gap-1 text-stone-500 hover:text-red-700" onClick={() => setDrop(c)}><UserX className="h-3.5 w-3.5" />Drop supplier</button>}
               </div>
             </div>
@@ -84,6 +89,8 @@ export default function Suppliers() {
         <p><b>Score (0–100)</b> = 40% × on-time delivery rate + 30% × fill rate + 30% × lead-time accuracy (quoted ÷ actual average lead time, capped at 100%).</p>
         <p><b>Keep</b> ≥ 90 · <b>Watch</b> 75–89 · <b>Replace</b> &lt; 75. On-time = first receipt on or before the expected date (order date + quoted lead time). Fill rate uses completed (received/closed) POs. Owed = value received − payments; due date = receipt date + payment terms.</p>
       </Explain></div>
+      </>}
+      <SupplierSkus s={skus} items={items} onClose={() => setSkus(null)} />
       <SupplierModal s={edit} onClose={() => setEdit(null)} />
       <DropSupplier s={drop} onClose={() => setDrop(null)} suppliers={cards} items={items} />
       <SupplierHistory s={detail} onClose={() => setDetail(null)} onEdit={(s) => { setDetail(null); setEdit(s) }} />
@@ -164,6 +171,161 @@ function DropSupplier({ s, onClose, suppliers, items }) {
               options={suppliers.filter((x) => x.supplier_id !== s.supplier_id).map((x) => ({ value: x.supplier_id, label: `${x.name} — score ${x.score ?? '—'}, ${x.quoted_lead_days}d lead time` }))} />
           </Field>
         )}
+      </div>
+    </Modal>
+  )
+}
+
+// ---------------------------------------------------------------- SKUs a supplier provides
+function SupplierSkus({ s, items, onClose }) {
+  const { data = [] } = useQuery({ enabled: !!s, queryKey: ['sup_skus', s?.supplier_id], queryFn: () => sel(supabase.from('po_lines')
+    .select('item_id, qty_ordered, qty_received, unit_cost, po:purchase_orders!inner(supplier_id, number, status, order_date, first_receipt_date)')
+    .eq('po.supplier_id', s.supplier_id).neq('po.status', 'Draft').neq('po.status', 'Cancelled').limit(5000)) })
+  const backs = useQuery({ enabled: !!s, queryKey: ['sup_backs', s?.supplier_id], queryFn: () => sel(supabase.from('supplier_backups').select('item_id').eq('backup_supplier_id', s.supplier_id)) }).data || []
+  if (!s) return null
+  const mine = items.filter((i) => i.supplier_id === s.supplier_id || backs.some((b) => b.item_id === i.id) || data.some((l) => l.item_id === i.id))
+  const days = (a, b) => (new Date(b) - new Date(a)) / 864e5
+  const rows = mine.map((it) => {
+    const ls = data.filter((l) => l.item_id === it.id).sort((a, b) => String(a.po.order_date).localeCompare(String(b.po.order_date)))
+    const dates = [...new Set(ls.map((l) => String(l.po.order_date).slice(0, 10)))]
+    const gaps = dates.slice(1).map((d, i) => days(dates[i], d))
+    const leads = ls.filter((l) => l.po.first_receipt_date).map((l) => days(String(l.po.order_date).slice(0, 10), l.po.first_receipt_date))
+    const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null)
+    return { ...it, role: it.supplier_id === s.supplier_id ? 'Primary' : backs.some((b) => b.item_id === it.id) ? 'Back-up' : 'Former', orders: dates.length,
+      avgQty: avg(ls.map((l) => Number(l.qty_ordered))), lastCost: ls.length ? Number(ls[ls.length - 1].unit_cost) : Number(it.standard_cost),
+      total: ls.reduce((x, l) => x + Number(l.qty_received) * Number(l.unit_cost), 0), interval: avg(gaps), lead: avg(leads),
+      fill: ls.length ? ls.reduce((x, l) => x + Number(l.qty_received), 0) / ls.reduce((x, l) => x + Number(l.qty_ordered), 0) * 100 : null, last: dates[dates.length - 1] }
+  }).sort((a, b) => a.role.localeCompare(b.role) || b.orders - a.orders)
+  return (
+    <Modal open onClose={onClose} title={`SKUs from ${s.name}`} size="xl">
+      <p className="mb-3 text-sm text-stone-600">Quoted lead time <b>{s.quoted_lead_days} days</b> · Net {s.payment_terms_days} · everything below is computed from this supplier's purchase-order history.</p>
+      <Table rows={rows} empty="This supplier has no SKUs or orders yet." columns={[
+        { label: 'SKU', sort: (r) => r.name, render: (r) => <div className="flex min-w-[230px] items-center gap-2"><img src={productImage(r)} alt="" className="h-8 w-10 shrink-0 rounded object-cover" /><div className="whitespace-normal"><div className="font-medium">{r.name}</div><div className="text-xs text-stone-500">{r.sku} · {r.uom}</div></div></div> },
+        { label: 'Role', render: (r) => <Badge color={r.role === 'Primary' ? 'green' : r.role === 'Back-up' ? 'blue' : 'gray'}>{r.role}</Badge> },
+        { label: 'Price paid', num: true, sort: (r) => r.lastCost, render: (r) => <span>{money(r.lastCost)}<span className="block text-[11px] text-stone-500">per {r.uom}</span></span> },
+        { label: 'Typical order', num: true, sort: (r) => r.avgQty, render: (r) => (r.avgQty ? `${num(r.avgQty, 0)} ${r.uom}` : '—') },
+        { label: 'Orders', num: true, sort: (r) => r.orders, render: (r) => r.orders },
+        { label: 'Time between orders', num: true, sort: (r) => r.interval, render: (r) => (r.interval ? `every ~${num(r.interval, 0)} days` : '—') },
+        { label: 'Time to deliver', num: true, sort: (r) => r.lead, render: (r) => (r.lead != null ? <span className={r.lead > s.quoted_lead_days ? 'text-red-700' : 'text-emerald-700'}>{num(r.lead, 1)} days</span> : '—') },
+        { label: 'Fill', num: true, render: (r) => (r.fill != null ? pct(r.fill, 0) : '—') },
+        { label: 'Bought (total)', num: true, sort: (r) => r.total, render: (r) => money(r.total) },
+        { label: 'Last ordered', render: (r) => fmtDate(r.last) },
+      ]} />
+      <p className="mt-3 text-xs text-stone-500"><b>Time to deliver</b> = average days from sending the PO to the first delivery (the supplier's real make-and-ship time for that SKU) vs. the {s.quoted_lead_days} days they quote. <b>Time between orders</b> = average days between our POs for that SKU.</p>
+    </Modal>
+  )
+}
+
+// ---------------------------------------------------------------- back-up suppliers
+function BackupSuppliers({ all, info, items, onSkus }) {
+  const backs = useQuery({ queryKey: ['supplier_backups'], queryFn: () => sel(supabase.from('supplier_backups').select('*')) }).data || []
+  const stepIns = useQuery({ queryKey: ['backup_pos'], queryFn: async () => {
+    const pos = await sel(supabase.from('purchase_orders')
+      .select('id, number, status, order_date, expected_date, first_receipt_date, backup_reason, supplier_id, covers_po_id, lines:po_lines(item_id, qty_ordered, unit_cost)')
+      .eq('source', 'Back-up supplier').order('order_date', { ascending: false }))
+    const ids = [...new Set(pos.map((x) => x.covers_po_id).filter(Boolean))]
+    const covered = ids.length ? await sel(supabase.from('purchase_orders').select('id, number, expected_date, first_receipt_date, supplier_id').in('id', ids)) : []
+    return pos.map((x) => ({ ...x, covers: covered.find((c) => c.id === x.covers_po_id) || null }))
+  } }).data || []
+  const open = useQuery({ queryKey: ['open_primary_pos'], queryFn: () => sel(supabase.from('purchase_orders')
+    .select('id, number, status, order_date, expected_date, supplier_id, location_id, lines:po_lines(item_id, qty_ordered, qty_received)').in('status', ['Sent', 'Partially Received'])) }).data || []
+  const [order, setOrder] = useState(null)
+  const sc = Object.fromEntries(all.map((c) => [c.supplier_id, c]))
+  const itemBy = Object.fromEntries(items.map((i) => [i.id, i]))
+  const backupIds = [...new Set(backs.map((b) => b.backup_supplier_id))]
+  const today = isoDate()
+  const covered = new Set(stepIns.map((p) => p.covers?.number).filter(Boolean))
+  // primary POs that are late (or will be) where a back-up could deliver sooner
+  const risks = open.filter((po) => !info[po.supplier_id]?.is_backup && !covered.has(po.number)).flatMap((po) => po.lines
+    .filter((l) => Number(l.qty_ordered) > Number(l.qty_received))
+    .flatMap((l) => backs.filter((b) => b.item_id === l.item_id && b.backup_supplier_id !== po.supplier_id).map((b) => {
+      const bLead = sc[b.backup_supplier_id]?.quoted_lead_days || 0
+      const backupBy = addDays(today, bLead)
+      return { key: po.number + l.item_id + b.backup_supplier_id, po, item: itemBy[l.item_id], qty: Number(l.qty_ordered) - Number(l.qty_received), b, backupBy, late: daysBetween(po.expected_date, today) }
+    })))
+    .filter((r) => r.late > 0 || r.backupBy < r.po.expected_date)
+    .sort((a, b) => b.late - a.late)
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-4 lg:grid-cols-2">
+        {backupIds.map((id) => {
+          const c = sc[id] || {}; const sup = info[id] || {}
+          const mine = backs.filter((b) => b.backup_supplier_id === id)
+          const ins = stepIns.filter((p) => p.supplier_id === id)
+          const spend = ins.reduce((s, p) => s + p.lines.reduce((x, l) => x + Number(l.qty_ordered) * Number(l.unit_cost), 0), 0)
+          return (
+            <div key={id} className="rounded-xl border-2 border-sky-200 bg-sky-50/40 p-4 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div><div className="flex items-center gap-2 font-semibold">{c.name || sup.name}<Badge color="blue">Back-up</Badge>{!sup.is_backup && <Badge>also a primary</Badge>}</div>
+                  <div className="text-xs text-stone-600">{sup.contact_name} · {sup.phone} · Net {sup.payment_terms_days}</div></div>
+                <div className="text-right"><div className="text-2xl font-bold">{c.score ?? '—'}</div><div className="text-[11px] text-stone-500">score</div></div>
+              </div>
+              {sup.backup_reason && <p className="mt-2 rounded-lg bg-white/70 p-2 text-xs text-stone-700"><b>Why a back-up:</b> {sup.backup_reason}</p>}
+              <div className="mt-3 grid grid-cols-4 gap-2 text-center text-xs">
+                <div className="rounded-lg bg-white p-2"><div className="text-stone-500">Quoted</div><div className="text-base font-semibold">{sup.lead_time_days}d</div></div>
+                <div className="rounded-lg bg-white p-2"><div className="text-stone-500">Actual avg</div><div className="text-base font-semibold">{c.avg_actual_lead != null ? `${num(c.avg_actual_lead, 1)}d` : '—'}</div></div>
+                <div className="rounded-lg bg-white p-2"><div className="text-stone-500">On time</div><div className="text-base font-semibold">{pct(c.on_time_pct, 0)}</div></div>
+                <div className="rounded-lg bg-white p-2"><div className="text-stone-500">Stepped in</div><div className="text-base font-semibold">{ins.length}×</div></div>
+              </div>
+              <table className="mt-3 w-full text-xs">
+                <thead><tr className="text-left text-stone-500"><th className="py-1">Covers</th><th>Primary (actual)</th><th className="text-right">Saves</th><th className="text-right">Premium</th><th /></tr></thead>
+                <tbody className="divide-y divide-sky-100">{mine.map((b) => { const it = itemBy[b.item_id] || {}; const pc = sc[it.supplier_id] || {}; const pl = Number(pc.avg_actual_lead ?? pc.quoted_lead_days ?? 0); const bl = Number(c.avg_actual_lead ?? sup.lead_time_days)
+                  return (
+                    <tr key={b.id}>
+                      <td className="py-1.5"><div className="font-medium">{it.name}</div><div className="text-stone-500">{b.reason}</div></td>
+                      <td>{pc.name || '—'}<div className="text-stone-500">{pl ? `${num(pl, 1)} days` : ''}</div></td>
+                      <td className="text-right font-semibold text-emerald-700">{pl > bl ? `${num(pl - bl, 1)} days faster` : '—'}</td>
+                      <td className="text-right">+{num(b.cost_premium_pct, 0)}%</td>
+                      <td className="text-right"><Button size="sm" variant="ghost" onClick={() => setOrder({ b, item: it, qty: it.min_order_qty || 1, reason: `${pc.name || 'Primary supplier'} at capacity` })}>Order</Button></td>
+                    </tr>) })}</tbody>
+              </table>
+              <div className="mt-2 flex justify-between text-xs text-stone-500"><span>Spent with them as back-up: <b>{money(spend)}</b></span><button className="text-brand-700 hover:underline" onClick={() => onSkus(c)}>SKU details →</button></div>
+            </div>
+          )
+        })}
+      </div>
+
+      <Card padded={false} title={`Can a back-up help right now? (${risks.length})`} subtitle="Open primary POs that are late — or that a back-up could beat — for items that have a back-up supplier">
+        <Table rows={risks} rowKey="key" empty="No late primary orders with a back-up option right now." columns={[
+          { label: 'Primary PO', render: (r) => <div><div className="font-medium">{r.po.number}</div><div className="text-xs text-stone-500">{info[r.po.supplier_id]?.name}</div></div> },
+          { label: 'Item', render: (r) => <div>{r.item?.name}<div className="text-xs text-stone-500">{qty(r.qty)} {r.item?.uom} still to come</div></div> },
+          { label: 'Primary expected', render: (r) => <span>{fmtDate(r.po.expected_date)}{r.late > 0 && <Badge className="ml-1" color="red">{r.late}d late</Badge>}</span> },
+          { label: 'Back-up could deliver', render: (r) => <span><b className="text-emerald-700">{fmtDate(r.backupBy)}</b><div className="text-xs text-stone-500">{info[r.b.backup_supplier_id]?.name} · +{num(r.b.cost_premium_pct, 0)}% cost</div></span> },
+          { label: '', render: (r) => <Button size="sm" onClick={() => setOrder({ b: r.b, item: r.item, qty: r.qty, po: r.po, reason: r.late > 0 ? `${r.po.number} from ${info[r.po.supplier_id]?.name} is ${r.late} days late` : `Faster than ${r.po.number} (expected ${fmtDate(r.po.expected_date)})` })}>Order from back-up</Button> },
+        ]} />
+      </Card>
+
+      <Card padded={false} title={`Times a back-up stepped in (${stepIns.length})`} subtitle="Every back-up purchase order — why it was needed and how fast it arrived compared with the primary">
+        <Table rows={stepIns} empty="No back-up orders yet." columns={[
+          { label: 'Back-up PO', render: (p) => <div><div className="font-medium">{p.number}</div><div className="text-xs text-stone-500">{fmtDate(p.order_date)}</div></div> },
+          { label: 'Supplier', render: (p) => info[p.supplier_id]?.name },
+          { label: 'Items', render: (p) => <span className="text-xs">{p.lines.map((l) => `${qty(l.qty_ordered)} ${itemBy[l.item_id]?.uom || ''} ${itemBy[l.item_id]?.name || ''}`).join(', ')}</span> },
+          { label: 'Why', render: (p) => <span className="block max-w-xs whitespace-normal text-xs">{p.backup_reason}</span> },
+          { label: 'Back-up delivered in', num: true, render: (p) => (p.first_receipt_date ? <b className="text-emerald-700">{daysBetween(p.order_date, p.first_receipt_date)} days</b> : <Badge color="amber">{p.status}</Badge>) },
+          { label: 'Primary order it covered', render: (p) => (p.covers ? <span className="text-xs">{p.covers.number} ({info[p.covers.supplier_id]?.name}) — {p.covers.first_receipt_date ? `arrived ${daysBetween(p.covers.expected_date, p.covers.first_receipt_date)} days late` : 'still not delivered'}</span> : <span className="text-xs text-stone-500">Primary at capacity</span>) },
+        ]} />
+      </Card>
+      <Explain title="Why keep back-up suppliers?">
+        <p>A back-up costs more per unit, so it isn't the everyday choice — but a stock-out costs far more (lost sales, idle workshop, missed wedding and holiday orders). Back-ups step in when (1) a primary PO is late and stock is running out, or (2) the primary is <b>at capacity</b> during peaks and can't take more orders. Their lead time, on-time % and how often they've stepped in are all computed from purchase-order history.</p>
+      </Explain>
+      <BackupOrder o={order} onClose={() => setOrder(null)} />
+    </div>
+  )
+}
+
+function BackupOrder({ o, onClose }) {
+  const [f, setF] = useState({})
+  useEffect(() => { if (o) setF({ qty: o.qty, reason: o.reason }) }, [o])
+  const go = useAction(() => rpc('create_backup_po', { p_item: o.item.id, p_qty: Number(f.qty), p_backup: o.b.backup_supplier_id, p_reason: f.reason, p_covers_po: o.po?.id || null }),
+    { success: (id) => 'Back-up PO created and sent', onSuccess: onClose })
+  if (!o) return null
+  return (
+    <Modal open onClose={onClose} title={`Order ${o.item.name} from the back-up supplier`}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!f.reason || !(Number(f.qty) > 0)} loading={go.isPending} onClick={() => go.mutate()}>Create & send PO</Button></>}>
+      <div className="space-y-3">
+        <Field label={`Quantity (${o.item.uom})`}><Input type="number" value={f.qty ?? ''} onChange={(e) => setF({ ...f, qty: e.target.value })} /></Field>
+        <Field label="Reason (recorded on the PO and in the back-up history)"><Textarea rows={2} value={f.reason || ''} onChange={(e) => setF({ ...f, reason: e.target.value })} /></Field>
+        <p className="text-xs text-stone-500">Price = current cost {money(o.item.standard_cost)} + {num(o.b.cost_premium_pct, 0)}% back-up premium = <b>{money(Number(o.item.standard_cost) * (1 + Number(o.b.cost_premium_pct) / 100))}</b> per {o.item.uom}.</p>
       </div>
     </Modal>
   )

@@ -43,7 +43,8 @@ export function ReceiptBody({ o }) {
       {Number(o.discount) > 0 && <div className="flex justify-between"><span>Discounts</span><span>−{money(o.discount)}</span></div>}
       <div className="flex justify-between"><span>Sales tax</span><span>{money(o.tax)}</span></div>
       <div className="flex justify-between text-sm font-bold"><span>TOTAL</span><span>{money(o.total)}</span></div>
-      <div className="flex justify-between"><span>Paid ({o.payment_method || '—'})</span><span>{money(o.total)}</span></div>
+      {Number(o.store_credit_applied) > 0 && <div className="flex justify-between"><span>Store credit</span><span>−{money(o.store_credit_applied)}</span></div>}
+      <div className="flex justify-between"><span>Paid ({o.payment_method || '—'})</span><span>{money(o.total - Number(o.store_credit_applied || 0))}</span></div>
       <div className="mt-2 flex justify-center"><BarcodeSvg value={o.number} height={34} width={1.3} fontSize={10} /></div>
       <div className="mt-1 text-center">Returns within 30 days with receipt.<br />Thank you for supporting local craft!</div>
     </div>

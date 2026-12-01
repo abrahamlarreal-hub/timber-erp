@@ -29,13 +29,21 @@ export default function POS() {
   const [cat, setCat] = useState('')
   const [receipt, setReceipt] = useState(null)
   const [pickup, setPickup] = useState(null) // {date}
+  const [credit, setCredit] = useState(null) // validated store credit {code, balance}
+  const [creditText, setCreditText] = useState('')
+  const [creditErr, setCreditErr] = useState(null)
+  const checkCredit = async () => {
+    setCreditErr(null)
+    const r = await rpc('check_store_credit', { p_code: creditText }).catch(() => ({ valid: false }))
+    if (r.valid) setCredit(r); else { setCredit(null); setCreditErr('No balance on that code') }
+  }
   const [discOpen, setDiscOpen] = useState(null) // item_id with discount editor open
   const nav = useNavigate()
   const [pickList, setPickList] = useState(false)
   const [pickOrder, setPickOrder] = useState(null)
   const pickups = useQuery({
     enabled: !!locationId, queryKey: ['pickups', locationId],
-    queryFn: () => sel(supabase.from('sales_orders').select('id, number, due_date, total, prepaid_amount, payment_method, source, customer:customers(name), lines:sales_order_lines(qty, item:items(name))')
+    queryFn: () => sel(supabase.from('sales_orders').select('id, number, due_date, total, prepaid_amount, payment_method, source, customer:customers(name), lines:sales_order_lines(qty, item_id, item:items(name)), pickup_time')
       .eq('status', 'Placed').eq('location_id', locationId).or('source.eq.WEB,payment_method.eq."Pay at pickup",prepaid_amount.gt.0').order('due_date')),
   }).data || []
   const [pq, setPq] = useState('')
@@ -65,8 +73,8 @@ export default function POS() {
   }, [cart, disc, tax])
 
   const checkout = useAction((method) => rpc('pos_checkout', {
-    p_customer: cust ? Number(cust) : null, p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_payment_method: method,
-  }), { success: 'Sale completed — inventory, revenue and COGS posted', onSuccess: (id) => { setReceipt(id); setCart([]); setDisc(0); setCust('') } })
+    p_customer: cust ? Number(cust) : null, p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_payment_method: method, p_credit_code: credit?.code || null,
+  }), { success: 'Sale completed — inventory, revenue and COGS posted', onSuccess: (id) => { setReceipt(id); setCart([]); setDisc(0); setCust(''); setCredit(null); setCreditText('') } })
   const reserve = useAction(() => rpc('pos_reserve_for_pickup', {
     p_customer: Number(cust), p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_pickup: pickup.date, p_pickup_time: pickup.time || null,
   }), { success: 'Reserved for pickup — the customer pays when they collect it', onSuccess: (id) => { setPickup(null); setCart([]); setDisc(0); setCust(''); nav(`/sales/${id}`) } })
@@ -146,12 +154,23 @@ export default function POS() {
             <Field label="Customer (optional)"><Select placeholder="Walk-in" value={cust} onChange={(e) => setCust(e.target.value)} options={customers.map((c) => ({ value: c.id, label: c.name }))} /></Field>
             <Field label="Whole-order discount %"><Input type="number" min="0" max="100" value={disc} onChange={(e) => setDisc(e.target.value)} /></Field>
           </div>
+          <div className="mt-3">
+            {credit ? (
+              <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800"><span>Store credit <b className="font-mono">{credit.code}</b> — balance {money(credit.balance)}</span><button className="text-xs underline" onClick={() => { setCredit(null); setCreditText('') }}>Remove</button></div>
+            ) : (
+              <div className="flex gap-2"><Input className="py-1.5 font-mono" placeholder="Store credit code (SC-…) — scan or type" value={creditText} onChange={(e) => setCreditText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') checkCredit() }} />
+                <Button variant="secondary" size="sm" disabled={!creditText.trim()} onClick={checkCredit}>Apply</Button></div>
+            )}
+            {creditErr && <p className="mt-1 text-xs text-red-600">{creditErr}</p>}
+          </div>
           <dl className="mt-4 space-y-1 text-sm">
             <div className="flex justify-between"><dt className="text-stone-500">Subtotal</dt><dd className="tabular-nums">{money(t.sub)}</dd></div>
             {t.lineD > 0.004 && <div className="flex justify-between"><dt className="text-stone-500">Item discounts</dt><dd className="tabular-nums">−{money(t.lineD)}</dd></div>}
             <div className="flex justify-between"><dt className="text-stone-500">{t.lineD > 0.004 ? 'Order discount' : 'Discount'}</dt><dd className="tabular-nums">−{money(t.orderD)}</dd></div>
             <div className="flex justify-between"><dt className="text-stone-500">Sales tax ({(tax * 100).toFixed(2)}%)</dt><dd className="tabular-nums">{money(t.tx)}</dd></div>
             <div className="flex justify-between border-t border-stone-200 pt-2 text-lg font-semibold"><dt>Total</dt><dd className="tabular-nums">{money(t.total)}</dd></div>
+            {credit && <><div className="flex justify-between text-emerald-700"><dt>Store credit {credit.code}</dt><dd className="tabular-nums">−{money(Math.min(Number(credit.balance), t.total))}</dd></div>
+              <div className="flex justify-between font-semibold"><dt>Still to pay (card / cash)</dt><dd className="tabular-nums">{money(Math.max(0, t.total - Number(credit.balance)))}</dd></div></>}
           </dl>
           {short && <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">Not enough stock at this location for one or more lines — transfer stock in or reduce the quantity.</p>}
           <div className="mt-4 grid grid-cols-2 gap-2">
@@ -170,7 +189,7 @@ export default function POS() {
               <div className="font-medium">{o.customer?.name} <span className="text-xs text-stone-500">· {o.number} · for {fmtDate(o.due_date)}{o.pickup_time ? ` at ${fmtTime(o.pickup_time)}` : ''}</span></div>
               <div className="text-xs text-stone-500">{o.lines.map((l) => `${Number(l.qty)}× ${l.item.name}`).join(', ')}</div>
             </div>
-            {Number(o.prepaid_amount) > 0 ? <Badge color="green">Paid online</Badge> : <Badge color="amber">Due {money(o.total)}</Badge>}
+            {o.lines.some((l) => stock(l.item_id) < Number(l.qty)) ? <Badge color="red">Not ready — short on stock</Badge> : Number(o.prepaid_amount) > 0 ? <Badge color="green">Paid online</Badge> : <Badge color="amber">Due {money(o.total)}</Badge>}
           </button>))}
         {pickups.length === 0 && <p className="py-6 text-center text-sm text-stone-400">No pickup orders waiting at this location.</p>}
       </Modal>

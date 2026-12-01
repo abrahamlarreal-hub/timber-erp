@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts'
-import { Factory, Plus, Play, CheckCircle2, XCircle } from 'lucide-react'
+import { Factory, Plus, Play, CheckCircle2, XCircle, ChevronDown, ChevronRight } from 'lucide-react'
+import { BomBreakdown } from '../components/BomTree.jsx'
 import { supabase, sel, rpc } from '../lib/supabase'
 import { useItems, useLocations, useInventory, useReasons, useAction, useRpcQuery, usePolicy, useSettings } from '../lib/hooks'
 import { forecastItem, MODELS } from '../lib/forecast'
@@ -223,6 +224,7 @@ function ProductionForecast() {
   const [horizon, setHorizon] = useState(4)
   const [buffer, setBuffer] = useState(1)
   const [picked, setPicked] = useState({})
+  const [openBom, setOpenBom] = useState(null)
   const made = items.filter((i) => boms.some((b) => b.parent_item_id === i.id))
   const settings = useSettings().data
   const season = Array.from({ length: 12 }, (_, i) => Number(settings?.map[`season_m${String(i + 1).padStart(2, '0')}`] || 1))
@@ -272,10 +274,17 @@ function ProductionForecast() {
         <Stat label="Typical output" value={capacity ? `${num(capacity, 0)}/wk` : '—'} sub="good units, last 8 weeks" />
         <Stat label="Workshop load" value={util == null ? '—' : `${num(util, 0)}%`} tone={util > 100 ? 'bad' : util > 85 ? 'warn' : 'good'} sub={util > 100 ? 'over typical capacity — start early or add shifts' : 'of typical capacity'} />
       </div>
-      <Card padded={false} title="Build plan by product" subtitle="Suggested build = forecast demand (or confirmed orders, if higher) + safety buffer − on hand − already in production, rounded to a batch">
-        <Table rows={rows} columns={[
-          { label: '', render: (r) => r.build > 0 && <input type="checkbox" checked={!!picked[r.id]} onChange={(e) => setPicked({ ...picked, [r.id]: e.target.checked })} /> },
-          { label: 'Product', render: (r) => <div className="flex items-center gap-2"><img src={productImage(r)} alt="" className="h-8 w-10 rounded object-cover" /><div><div className="max-w-[180px] truncate font-medium">{r.name}</div><div className="text-xs text-stone-500">{MODELS[r.f.method].short} · accuracy {r.f.accuracy == null ? '—' : num(r.f.accuracy, 0) + '%'}</div></div></div> },
+      <Card padded={false} title="Build plan by product" subtitle="Tap a product to see every part (child items, hardware, packaging) needed to build it. Suggested build = forecast (or confirmed orders, if higher) + safety buffer − on hand − already in production, rounded to a batch">
+        <Table rows={rows} expanded={openBom} onRowClick={(r) => setOpenBom(openBom === r.id ? null : r.id)}
+          renderExpanded={(r) => (
+            <div>
+              <div className="mb-2 text-sm font-semibold">Parts needed to build {r.build > 0 ? <>{num(r.build)} × {r.name} <span className="font-normal text-stone-500">(the suggested build)</span></> : <>1 × {r.name}</>}</div>
+              <BomBreakdown itemId={r.id} qty={r.build > 0 ? r.build : 1} />
+            </div>
+          )}
+          columns={[
+          { label: '', render: (r) => r.build > 0 && <input type="checkbox" checked={!!picked[r.id]} onClick={(e) => e.stopPropagation()} onChange={(e) => setPicked({ ...picked, [r.id]: e.target.checked })} /> },
+          { label: 'Product', render: (r) => <div className="flex items-center gap-2">{openBom === r.id ? <ChevronDown className="h-4 w-4 text-brand-700" /> : <ChevronRight className="h-4 w-4 text-stone-400" />}<img src={productImage(r)} alt="" className="h-8 w-10 rounded object-cover" /><div><div className="max-w-[180px] truncate font-medium">{r.name}</div><div className="text-xs text-stone-500">{MODELS[r.f.method].short} · accuracy {r.f.accuracy == null ? '—' : num(r.f.accuracy, 0) + '%'}</div></div></div> },
           ...weeks.map((w, i) => ({ label: fmtShort(w), num: true, render: (r) => <span className="text-stone-500">{num(r.f.forecast[i], 0)}</span> })),
           { label: `Forecast ${horizon}w`, num: true, render: (r) => num(r.f.total, 0) },
           { label: 'Orders', num: true, render: (r) => (r.orders ? num(r.orders, 0) : '') },

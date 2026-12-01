@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Star, Zap, Check } from 'lucide-react'
-import { useScorecard } from '../lib/hooks'
+import { useScorecard, useSuppliers } from '../lib/hooks'
 import { num, pct } from '../lib/format'
 import { cx } from './ui.jsx'
 
@@ -11,6 +11,7 @@ const TEXT = { Keep: 'text-emerald-700', Watch: 'text-amber-700', Replace: 'text
 // and tags the best-rated and fastest options. `itemIds` highlights suppliers that carry those items.
 export default function SupplierPicker({ value, onChange, items = [], itemIds = [] }) {
   const all = (useScorecard().data || []).filter((s) => s.active)
+  const backupIds = new Set((useSuppliers().data || []).filter((s) => s.is_backup).map((s) => s.id))
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState(null)
   const ref = useRef(null)
@@ -40,6 +41,7 @@ export default function SupplierPicker({ value, onChange, items = [], itemIds = 
     <span className="flex flex-wrap gap-1">
       {s.score != null && s.score === best && <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"><Star className="h-2.5 w-2.5" />Best rated</span>}
       {lead(s) === fastest && <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800"><Zap className="h-2.5 w-2.5" />Fastest</span>}
+      {backupIds.has(s.supplier_id) && <span className="rounded-full bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200">Back-up · costs more</span>}
       {carries(s) > 0 && <span className="rounded-full bg-brand-100 px-1.5 py-0.5 text-[10px] font-semibold text-brand-800">Supplies {carries(s)} of your items</span>}
     </span>
   )

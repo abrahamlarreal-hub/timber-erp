@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Boxes, ArrowLeftRight, ClipboardCheck, SlidersHorizontal } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
@@ -18,6 +18,7 @@ export default function Inventory() {
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('')
   const [filter, setFilter] = useState('all')
+  const [showBo, setShowBo] = useState(false)
   const [openItem, setOpenItem] = useState(params.get('item') ? Number(params.get('item')) : null)
   const [scanAction, setScanAction] = useState('adjust')
   const [action, setAction] = useState(null) // {type, item}
@@ -42,7 +43,7 @@ export default function Inventory() {
       <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Inventory value (shown)" value={money(totalValue)} sub="qty × weighted average cost" />
         <Stat label="Below reorder point" value={policy.filter((p) => p.needs_reorder).length} tone="warn" onClick={() => setFilter('low')} />
-        <Stat label="Backordered items" value={policy.filter((p) => p.backordered_qty > 0).length} tone="bad" onClick={() => setFilter('bo')} />
+        <Stat label="Backordered items" value={policy.filter((p) => p.backordered_qty > 0).length} tone="bad" sub="Click to see who's waiting" onClick={() => setShowBo(true)} />
         <Stat label="Units on quality hold" value={qty(policy.reduce((s, p) => s + Number(p.on_hold), 0))} onClick={() => setFilter('hold')} />
       </div>
 
@@ -74,6 +75,7 @@ export default function Inventory() {
       </Card>
       <ItemDrawer id={openItem} onClose={() => { setOpenItem(null); if (params.get('item')) setParams({}) }} onAction={(type, item) => setAction({ type, item })} />
       <InvActionModal action={action} onClose={() => setAction(null)} />
+      <BackorderList open={showBo} onClose={() => setShowBo(false)} />
     </>
   )
 }
@@ -172,6 +174,28 @@ export function InvActionModal({ action, onClose }) {
         <Field label="Note"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
         {action.type !== 'transfer' && <p className="text-xs text-stone-500">Adjustments are valued at weighted-average cost and posted to the “Inventory Shrinkage &amp; Adjustments” expense account on the P&amp;L.</p>}
       </div>
+    </Modal>
+  )
+}
+
+// Every open order line that is due but can't be filled from stock: who is waiting, since when, and where it goes
+function BackorderList({ open, onClose }) {
+  const nav = useNavigate()
+  const { data = [], isLoading } = useQuery({ enabled: open, queryKey: ['backorders'], queryFn: () => rpc('backorder_list').then((rs) => rs.map((r, i) => ({ ...r, _k: i }))) })
+  return (
+    <Modal open={open} onClose={onClose} title={`Backordered items — ${data.length} order line${data.length === 1 ? '' : 's'} waiting`} size="xl">
+      {isLoading ? <p className="py-6 text-center text-sm text-stone-500">Loading…</p> : (
+        <Table rows={data} rowKey="_k" empty="Nothing on backorder — every due order can be filled from stock. 🎉" onRowClick={(r) => { onClose(); nav(`/sales/${r.order_id}`) }} columns={[
+          { label: 'Item', sort: (r) => r.item, render: (r) => <div><div className="font-medium">{r.item}</div><div className="text-xs text-stone-500">{r.sku}</div></div> },
+          { label: 'Short', num: true, sort: (r) => Number(r.short), render: (r) => <span className="font-semibold text-red-700">{qty(r.short)} <span className="text-xs font-normal text-stone-500">of {qty(r.ordered)} {r.uom}</span></span> },
+          { label: 'Order', sort: (r) => r.number, render: (r) => <div><div className="font-medium text-brand-700">{r.number}</div><div className="text-xs text-stone-500">ordered {fmtDate(r.placed)}{r.split_from ? ` · split from ${r.split_from}` : ''}</div></div> },
+          { label: 'Customer', sort: (r) => r.customer || '', render: (r) => <div>{r.customer || 'Walk-in'}{r.phone && <div className="text-xs text-stone-500">{r.phone}</div>}</div> },
+          { label: 'On backorder since', sort: (r) => r.since, render: (r) => <span>{fmtDate(r.since)}<span className="block text-xs text-red-600">{Math.max(0, Math.round((Date.now() - new Date(r.since + 'T12:00:00')) / 864e5))} days</span></span> },
+          { label: 'Deliver to', render: (r) => <span className="block min-w-[170px] max-w-[230px] whitespace-normal text-xs">{r.deliver_to}</span> },
+          { label: 'Est. available', sort: (r) => r.eta, render: (r) => <b>{fmtDate(r.eta)}</b> },
+        ]} />
+      )}
+      <p className="mt-3 text-xs text-stone-500">An order line is backordered when its due date has arrived and there isn't enough stock to fill it (orders due first get stock first). The estimated date comes from open purchase / production orders, or the supplier's lead time if nothing is on order. Click a row to open the order.</p>
     </Modal>
   )
 }

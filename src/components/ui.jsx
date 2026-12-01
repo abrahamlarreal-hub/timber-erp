@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, Fragment, useCallback, useContext, useEffect, useState } from 'react'
 import clsx from 'clsx'
 import { X, CheckCircle2, AlertTriangle, Info, Loader2, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react'
 
@@ -141,7 +141,7 @@ export function Modal({ open, onClose, title, children, footer, wide, size }) {
 }
 
 // Columns can be sortable: give them `sort: (row) => value`. Click the header to sort; click again to flip.
-export function Table({ columns, rows, empty = 'Nothing to show', onRowClick, rowKey = 'id', footer, dense, maxHeight, defaultSort }) {
+export function Table({ columns, rows, empty = 'Nothing to show', onRowClick, rowKey = 'id', footer, dense, maxHeight, defaultSort, expanded, renderExpanded }) {
   const [sortBy, setSortBy] = useState(defaultSort || null) // { i, dir }
   const sorted = (() => {
     if (!rows || !sortBy || !columns[sortBy.i]?.sort) return rows
@@ -174,14 +174,19 @@ export function Table({ columns, rows, empty = 'Nothing to show', onRowClick, ro
             <tr><td colSpan={columns.length} className="px-3 py-8 text-center text-sm text-stone-400">{empty}</td></tr>
           )}
           {sorted?.map((r, ri) => (
-            <tr key={r[rowKey] ?? ri} onClick={onRowClick ? () => onRowClick(r) : undefined}
-                className={cx(onRowClick && 'cursor-pointer hover:bg-brand-50/50', r._rowClass)}>
-              {columns.map((c, i) => (
-                <td key={i} className={cx('td', dense && 'py-1.5', c.num && 'num', c.tdClass)}>
-                  {c.render ? c.render(r) : r[c.key]}
-                </td>
-              ))}
-            </tr>
+            <Fragment key={r[rowKey] ?? ri}>
+              <tr onClick={onRowClick ? () => onRowClick(r) : undefined}
+                  className={cx(onRowClick && 'cursor-pointer hover:bg-brand-50/50', r._rowClass, expanded != null && expanded === r[rowKey] && 'bg-brand-50/60')}>
+                {columns.map((c, i) => (
+                  <td key={i} className={cx('td', dense && 'py-1.5', c.num && 'num', c.tdClass)}>
+                    {c.render ? c.render(r) : r[c.key]}
+                  </td>
+                ))}
+              </tr>
+              {renderExpanded && expanded != null && expanded === r[rowKey] && (
+                <tr><td colSpan={columns.length} className="bg-stone-50 px-4 py-3">{renderExpanded(r)}</td></tr>
+              )}
+            </Fragment>
           ))}
         </tbody>
         {footer && <tfoot className="bg-stone-50 font-semibold">{footer}</tfoot>}

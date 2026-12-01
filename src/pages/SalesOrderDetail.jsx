@@ -24,6 +24,7 @@ export default function SalesOrderDetail() {
     queryKey: ['eta', id, shortLines.map((l) => l.id).join()],
     queryFn: async () => Object.fromEntries(await Promise.all(shortLines.map(async (l) => [l.id, await rpc('est_available_date', { p_item: l.item_id, p_qty: Number(l.qty) })]))),
   })
+  const isPickup = o && (o.source === 'WEB' || o.payment_method === 'Pay at pickup' || Number(o.prepaid_amount) > 0)
   const fulfill = useAction(() => rpc('fulfill_sales_order', { p_id: o.id }), { success: 'Fulfilled — inventory relieved, revenue & COGS recorded' })
   const shipPartial = useAction(() => rpc('ship_available', { p_id: o.id }), { success: (r) => `Shipped what was in stock — remainder backordered on ${r.backorder_number}`, onSuccess: () => {} })
   const related = useQuery({ enabled: !!o, queryKey: ['related', id, o?.backorder_of], queryFn: () => sel(supabase.from('sales_orders').select('id, number, status').or(`backorder_of.eq.${id}${o?.backorder_of ? `,id.eq.${o.backorder_of}` : ''}`)) })
@@ -38,14 +39,22 @@ export default function SalesOrderDetail() {
       <PageHeader title={<span className="flex items-center gap-3">{o.number} <StatusBadge status={o.status} /></span>}
         subtitle={`${o.customer?.name || 'Walk-in customer'} · ${o.location?.name} · ${o.source === 'WEB' ? 'Customer portal pickup order' : o.source}`}
         actions={<>
-          {o.status === 'Placed' && (o.source === 'WEB' || o.payment_method === 'Pay at pickup' || Number(o.prepaid_amount) > 0) && <Button variant="success" onClick={() => setCheckout(true)}><PackageCheck className="h-4 w-4" />Customer is here — check out pickup</Button>}
+          {o.status === 'Placed' && isPickup && <Button variant="success" disabled={shortLines.length > 0} title={shortLines.length ? 'Not enough stock to hand this order over yet' : ''} onClick={() => setCheckout(true)}><PackageCheck className="h-4 w-4" />{shortLines.length ? 'Not ready — waiting on stock' : 'Customer is here — check out pickup'}</Button>}
           {o.status === 'Placed' && shortLines.length === 0 && <Button variant={(o.source === 'WEB' || o.payment_method === 'Pay at pickup' || Number(o.prepaid_amount) > 0) ? 'secondary' : 'success'} loading={fulfill.isPending} onClick={() => fulfill.mutate()}><PackageCheck className="h-4 w-4" />Fulfill (ship / pick up)</Button>}
-          {o.status === 'Placed' && shortLines.length > 0 && <Button variant="success" loading={shipPartial.isPending} onClick={() => shipPartial.mutate()}><Split className="h-4 w-4" />Ship available, backorder rest</Button>}
+          {o.status === 'Placed' && shortLines.length > 0 && !isPickup && <Button variant="secondary" loading={shipPartial.isPending} onClick={() => confirm('Split this order? What is in stock ships on a new order now; this order keeps the missing items as a backorder and cannot be completed until they arrive.') && shipPartial.mutate()}><Split className="h-4 w-4" />Split: ship what's in stock</Button>}
           {o.status === 'Fulfilled' && <Button variant="success" loading={close.isPending} onClick={() => close.mutate()}><CheckCircle2 className="h-4 w-4" />Record payment & close</Button>}
           {o.status === 'Placed' && <Button variant="secondary" loading={cancel.isPending} onClick={() => confirm('Cancel this order?') && cancel.mutate()}><XCircle className="h-4 w-4" />Cancel</Button>}
           {['Fulfilled', 'Closed'].includes(o.status) && <Button variant="secondary" onClick={() => nav(`/returns?order=${o.id}`)}><Undo2 className="h-4 w-4" />Return / exchange</Button>}
           {['Fulfilled', 'Closed'].includes(o.status) && <Button variant="secondary" onClick={() => setReceipt(o.id)}><ReceiptIcon className="h-4 w-4" />Receipt</Button>}
         </>} />
+      {o.status === 'Placed' && shortLines.length > 0 && (
+        <div className="mb-4 flex gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+          <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div><b>This order can't be {isPickup ? 'picked up' : 'fulfilled'} or completed yet</b> — not enough in stock at {o.location?.name}:{' '}
+            {shortLines.map((l) => `${l.item.name} (need ${qty(l.qty)}, have ${qty(Number(inv.find((r) => r.item_id === l.item_id && r.location_id === o.location_id)?.qty || 0))})`).join(', ')}.
+            {' '}It stays open (the customer's order is kept) until stock arrives or is transferred in.</div>
+        </div>
+      )}
       <div className="grid gap-5 lg:grid-cols-3">
         <Card className="lg:col-span-2" title="Lines" padded={false}>
           <Table rows={o.lines} columns={[
