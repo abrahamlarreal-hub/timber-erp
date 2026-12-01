@@ -125,7 +125,7 @@ export function Modal({ open, onClose, title, children, footer, wide, size }) {
     return () => window.removeEventListener('keydown', h)
   }, [open, onClose])
   if (!open) return null
-  const w = size === 'xl' ? 'max-w-5xl' : wide ? 'max-w-3xl' : 'max-w-lg'
+  const w = size === '2xl' ? 'max-w-7xl' : size === 'xl' ? 'max-w-5xl' : wide ? 'max-w-3xl' : 'max-w-lg'
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-stone-900/40 p-4 pt-[6vh] backdrop-blur-[1px]" onMouseDown={onClose}>
       <div className={cx('w-full rounded-2xl bg-white shadow-2xl', w)} onMouseDown={(e) => e.stopPropagation()}>

@@ -208,10 +208,18 @@ export function InvActionModal({ action, onClose, onDone }) {
 function BackorderList({ open, onClose }) {
   const nav = useNavigate()
   const { data = [], isLoading } = useQuery({ enabled: open, queryKey: ['backorders'], queryFn: () => rpc('backorder_list').then((rs) => rs.map((r, i) => ({ ...r, _k: i }))) })
+  const [tab, setTab] = useState('need')
+  // fully covered = an open PO / production order will bring enough for this line
+  const covered = data.filter((r) => r.cover_ref && Number(r.uncovered) === 0)
+  const need = data.filter((r) => !(r.cover_ref && Number(r.uncovered) === 0))
+  const rows = tab === 'need' ? need : covered
   return (
-    <Modal open={open} onClose={onClose} title={`Backordered items — ${data.length} order line${data.length === 1 ? '' : 's'} waiting`} size="xl">
+    <Modal open={open} onClose={onClose} title={`Backordered items — ${data.length} order line${data.length === 1 ? '' : 's'} waiting`} size="2xl">
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'need', label: `Needs ordering (${need.length})` }, { value: 'onorder', label: `Already on order (${covered.length})` }]} />
+      {tab === 'need' && need.length > 0 && <p className="mb-2 text-xs text-amber-700">Nothing incoming covers these yet — click a row and use <b>Order the missing items</b> on the sales order.</p>}
+      {tab === 'onorder' && covered.length > 0 && <p className="mb-2 text-xs text-emerald-700">An open purchase or production order will cover these — no action needed except to follow up if it runs late.</p>}
       {isLoading ? <p className="py-6 text-center text-sm text-stone-500">Loading…</p> : (
-        <Table rows={data} rowKey="_k" empty="Nothing on backorder — every due order can be filled from stock. 🎉" onRowClick={(r) => { onClose(); nav(`/sales/${r.order_id}`) }} columns={[
+        <Table rows={rows} rowKey="_k" empty={tab === 'need' ? (data.length ? 'Every backordered line is already covered by an incoming order. ✓' : 'Nothing on backorder — every due order can be filled from stock. 🎉') : 'Nothing is on order for the backordered lines yet.'} onRowClick={(r) => { onClose(); nav(`/sales/${r.order_id}`) }} columns={[
           { label: 'Item', sort: (r) => r.item, render: (r) => <div><div className="font-medium">{r.item}</div><div className="text-xs text-stone-500">{r.sku}</div></div> },
           { label: 'Short', num: true, sort: (r) => Number(r.short), render: (r) => <span className="font-semibold text-red-700">{qty(r.short)} <span className="text-xs font-normal text-stone-500">of {qty(r.ordered)} {r.uom}</span></span> },
           { label: 'Order', sort: (r) => r.number, render: (r) => <div><div className="font-medium text-brand-700">{r.number}</div><div className="text-xs text-stone-500">ordered {fmtDate(r.placed)}{r.split_from ? ` · split from ${r.split_from}` : ''}</div></div> },
