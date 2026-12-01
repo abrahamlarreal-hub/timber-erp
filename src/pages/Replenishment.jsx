@@ -25,7 +25,16 @@ export default function Replenishment() {
     .sort((a, b) => (b.orderQty > 0) - (a.orderQty > 0) || String(a.order_by_date).localeCompare(String(b.order_by_date))), [policy, mode, type])
   useEffect(() => { setPicked(Object.fromEntries(rows.filter((r) => r.orderQty > 0).map((r) => [r.item_id, true]))) }, [mode, type, policy.length]) // eslint-disable-line
 
+  const [before, setBefore] = useState(null) // snapshot of ROP/EOQ before the last save, to show what changed
+  const [changes, setChanges] = useState(null)
+  useEffect(() => {
+    if (!before) return
+    const diff = policy.map((p) => ({ name: p.name, rop: [before[p.item_id]?.rop, p.reorder_point], eoq: [before[p.item_id]?.eoq, p.eoq], ss: [before[p.item_id]?.ss, p.safety_stock] }))
+      .filter((d) => d.rop[0] !== d.rop[1] || d.eoq[0] !== d.eoq[1])
+    if (diff.length || policy.some((p) => before[p.item_id] && before[p.item_id].stamp !== p.order_cost)) { setChanges(diff); setBefore(null) }
+  }, [policy]) // eslint-disable-line
   const saveSettings = useAction(async () => {
+    setBefore(Object.fromEntries(policy.map((p) => [p.item_id, { rop: p.reorder_point, eoq: p.eoq, ss: p.safety_stock, stamp: p.order_cost }])))
     for (const k of SETTING_KEYS) {
       const { error } = await supabase.from('settings').update({ value: Number(vals[k]) }).eq('key', k)
       if (error) throw new Error(error.message)
@@ -48,6 +57,16 @@ export default function Replenishment() {
           ))}
         </div>
       </Card>
+      {changes && (
+        <div className="mb-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-4 text-sm">
+          <div className="font-semibold">✅ Settings saved — recalculated from the same usage history: {changes.length} item{changes.length === 1 ? '' : 's'} changed</div>
+          <div className="mt-1 grid gap-x-6 gap-y-0.5 text-xs md:grid-cols-2">{changes.slice(0, 10).map((d) => (
+            <div key={d.name}><b>{d.name}</b>: {d.rop[0] !== d.rop[1] && <>ROP {d.rop[0]} → <b>{d.rop[1]}</b> </>}{d.eoq[0] !== d.eoq[1] && <>EOQ {d.eoq[0]} → <b>{d.eoq[1]}</b></>}</div>))}</div>
+          {changes.length > 10 && <div className="text-xs text-stone-500">…and {changes.length - 10} more</div>}
+          <button className="mt-1 text-xs underline" onClick={() => setChanges(null)}>dismiss</button>
+        </div>
+      )}
+      <p className="mb-2 text-xs text-stone-600">Inputs used below: usage history window <b>{settings?.map.history_days ?? '…'} days</b> of sales + production use · ordering cost <b>${settings?.map.ordering_cost ?? '…'}</b> per order · holding cost <b>{settings ? Math.round(Number(settings.map.holding_cost_rate) * 100) : '…'}%</b> of unit cost per year · service level z = <b>{settings?.map.service_level_z ?? '…'}</b> · each item's supplier lead time. Click any row for its full calculation.</p>
       <Tabs value={mode} onChange={setMode} tabs={[{ value: 'continuous', label: 'Continuous review (ROP + EOQ)' }, { value: 'periodic', label: `Periodic review (every ${settings?.map.review_period_days ?? '…'} days, order-up-to)` }]} />
       <Card padded={false} title={mode === 'continuous' ? `${n} item(s) at or below reorder point` : `Periodic review — ${n} item(s) below order-up-to level`}
         subtitle={mode === 'continuous' ? 'Trigger: inventory position (on hand + on order − allocated) ≤ ROP. Order quantity: EOQ (or enough to get back above ROP).' : 'Every review period, order enough to bring the inventory position up to: avg daily usage × (review period + lead time) + safety stock.'}

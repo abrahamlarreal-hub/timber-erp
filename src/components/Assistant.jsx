@@ -65,7 +65,7 @@ function Proposal({ p }) {
 const today = () => isoDate()
 const QUICK = [
   {
-    q: 'What needs my attention today?', kw: ['attention', 'today', 'urgent', 'priorit', 'todo', 'to do', 'focus', 'problem', 'issue', 'summary', 'overview', 'happening'],
+    q: 'What needs my attention today?', link: '/', source: 'Action Center alerts (dashboard)', kw: ['attention', 'today', 'urgent', 'priorit', 'todo', 'to do', 'focus', 'problem', 'issue', 'summary', 'overview', 'happening'],
     run: async () => {
       const d = await rpc('dashboard')
       const order = { high: 0, medium: 1, low: 2 }
@@ -74,7 +74,7 @@ const QUICK = [
     },
   },
   {
-    q: 'What should I reorder?', kw: ['reorder', 're-order', 'order more', 'running low', 'low stock', 'restock', 'replenish', 'rop', 'eoq', 'buy more', 'out of stock'],
+    q: 'What should I reorder?', link: '/what-to-order', source: 'inventory policy view: ROP, EOQ, stock positions', kw: ['reorder', 're-order', 'order more', 'running low', 'low stock', 'restock', 'replenish', 'rop', 'eoq', 'buy more', 'out of stock'],
     run: async () => {
       const rows = (await sel(supabase.from('v_inventory_policy').select('item_id,sku,name,uom,is_made,supplier_name,position,reorder_point,suggested_qty,unit_cost,order_by_date').eq('needs_reorder', true))) || []
       if (!rows.length) return { text: 'Nothing is at or below its reorder point right now.' }
@@ -85,7 +85,7 @@ const QUICK = [
     },
   },
   {
-    q: 'What does MRP say to buy or build?', kw: ['mrp', 'build', 'produce', 'production plan', 'make', 'materials', 'components', 'plan', 'bom'],
+    q: 'What does MRP say to buy or build?', link: '/mrp', source: 'MRP plan: sales orders × BOMs − stock − open orders', kw: ['mrp', 'build', 'produce', 'production plan', 'make', 'materials', 'components', 'plan', 'bom'],
     run: async () => {
       const p = await rpc('mrp_plan', { p_weeks: 4 })
       if (!p.orders.length) return { text: 'MRP shows no shortages in the next 4 weeks — on-hand stock and open orders cover all confirmed sales orders.' }
@@ -104,14 +104,14 @@ const QUICK = [
     },
   },
   {
-    q: 'Which purchase orders are late?', kw: ['late', 'overdue', 'purchase order', 'po', 'delivery', 'deliveries', 'shipment', 'arrive'],
+    q: 'Which purchase orders are late?', link: '/purchasing', source: 'open purchase orders vs expected dates', kw: ['late', 'overdue', 'purchase order', 'po', 'delivery', 'deliveries', 'shipment', 'arrive'],
     run: async () => {
       const rows = (await sel(supabase.from('purchase_orders').select('number,expected_date,supplier:suppliers(name)').in('status', ['Sent', 'Partially Received']).lt('expected_date', today()).order('expected_date'))) || []
       return { text: rows.length ? `**${rows.length} PO(s)** are past their expected date:\n${rows.map((r) => `- **${r.number}** from ${r.supplier.name} — expected ${fmtShort(r.expected_date)}`).join('\n')}\nCall the supplier to expedite; late deliveries also lower their scorecard.` : 'No purchase orders are late. 👍' }
     },
   },
   {
-    q: 'Which suppliers should we watch or replace?', kw: ['supplier', 'vendor', 'replace', 'scorecard', 'on-time', 'on time', 'fill rate', 'worst', 'best supplier'],
+    q: 'Which suppliers should we watch or replace?', link: '/suppliers', source: 'supplier scorecard from PO history', kw: ['supplier', 'vendor', 'replace', 'scorecard', 'on-time', 'on time', 'fill rate', 'worst', 'best supplier'],
     run: async () => {
       const rows = (await sel(supabase.from('v_supplier_scorecard').select('name,score,rating,on_time_pct,fill_pct,avg_actual_lead,quoted_lead_days').order('score'))) || []
       const bad = rows.filter((r) => r.rating === 'Replace' || r.rating === 'Watch')
@@ -119,7 +119,7 @@ const QUICK = [
     },
   },
   {
-    q: 'How are sales this month vs last month?', kw: ['sales', 'revenue', 'selling', 'sold', 'month', 'top seller', 'best seller', 'profit', 'margin'],
+    q: 'How are sales this month vs last month?', link: '/reports', source: 'sales report from posted sales', kw: ['sales', 'revenue', 'selling', 'sold', 'month', 'top seller', 'best seller', 'profit', 'margin'],
     run: async () => {
       const t = today(); const first = t.slice(0, 8) + '01'
       const lmFirst = addDays(first, -1).slice(0, 8) + '01'; const day = Number(t.slice(8))
@@ -140,7 +140,7 @@ const QUICK = [
     },
   },
   {
-    q: 'How is production quality (last 30 days)?', kw: ['quality', 'scrap', 'yield', 'rework', 'defect', 'production', 'workshop', 'cycle'],
+    q: 'How is production quality (last 30 days)?', link: '/production?tab=report', source: 'production report: yield, scrap, rework', kw: ['quality', 'scrap', 'yield', 'rework', 'defect', 'production', 'workshop', 'cycle'],
     run: async () => {
       const r = await rpc('production_report', { p_from: addDays(today(), -29), p_to: today() })
       const m = r.metrics || {}
@@ -171,6 +171,7 @@ const STARTERS = [
 
 export default function Assistant() {
   const [open, setOpen] = useState(false)
+  useEffect(() => { const h = () => setOpen(true); window.addEventListener('open-timbrina', h); return () => window.removeEventListener('open-timbrina', h) }, [])
   const [mode, setMode] = useState('quick')
   // The Claude-powered tab only shows when VITE_AI_ENABLED=true (set in netlify.toml once the API key is added)
   const aiOn = import.meta.env.VITE_AI_ENABLED === 'true'
@@ -184,7 +185,7 @@ export default function Assistant() {
 
   const quick = async (item) => {
     setMsgs((m) => [...m, { role: 'user', text: item.q, kind: 'quick' }]); setBusy(true)
-    try { const r = await item.run(); setMsgs((m) => [...m, { role: 'assistant', kind: 'quick', text: r.text, proposals: r.proposal ? [r.proposal] : [] }]) }
+    try { const r = await item.run(); setMsgs((m) => [...m, { role: 'assistant', kind: 'quick', text: r.text, proposals: r.proposal ? [r.proposal] : [], link: item.link, source: item.source }]) }
     catch (e) { setMsgs((m) => [...m, { role: 'assistant', kind: 'error', text: e.message }]) }
     setBusy(false)
   }
@@ -200,7 +201,7 @@ export default function Assistant() {
     setMsgs((m) => [...m, { role: 'user', text: qText, kind: 'quick' }]); setBusy(true)
     try {
       const r = await it.run()
-      setMsgs((m) => [...m, { role: 'assistant', kind: 'quick', text: `${note ? note + '\n' : ''}_Closest preset question:_ **${it.q}**\n${r.text}`, proposals: r.proposal ? [r.proposal] : [] }])
+      setMsgs((m) => [...m, { role: 'assistant', kind: 'quick', text: `${note ? note + '\n' : ''}_Closest preset question:_ **${it.q}**\n${r.text}`, proposals: r.proposal ? [r.proposal] : [], link: it.link, source: it.source }])
     } catch (e) { setMsgs((m) => [...m, { role: 'assistant', kind: 'error', text: e.message }]) }
     setBusy(false)
   }
@@ -234,14 +235,14 @@ export default function Assistant() {
     <>
       {!open && (
         <button onClick={() => setOpen(true)} className="no-print fixed bottom-5 right-5 z-40 flex items-center gap-2 rounded-full bg-brand-800 px-4 py-3 text-sm font-medium text-white shadow-xl hover:bg-brand-900">
-          <Sparkles className="h-4 w-4" />Ask Timber
+          <Sparkles className="h-4 w-4" />Ask Timbrina
         </button>
       )}
       {open && (
         <div className="no-print fixed inset-y-0 right-0 z-50 flex w-full max-w-[440px] flex-col border-l border-stone-200 bg-white shadow-2xl">
           <div className="flex items-center gap-2 border-b border-stone-100 px-4 py-3">
             <div className="rounded-lg bg-brand-100 p-1.5 text-brand-700"><Sparkles className="h-4 w-4" /></div>
-            <div className="flex-1"><div className="text-sm font-semibold">Ask Timber</div><div className="text-[11px] text-stone-500">Answers from live ERP data</div></div>
+            <div className="flex-1"><div className="text-sm font-semibold">Timbrina Carpenter</div><div className="text-[11px] text-stone-500">Manager's assistant · daily briefing from live ERP data</div></div>
             <button title="New conversation" onClick={reset} className="rounded p-1.5 text-stone-400 hover:bg-stone-100"><RotateCcw className="h-4 w-4" /></button>
             <button onClick={() => setOpen(false)} className="rounded p-1.5 text-stone-400 hover:bg-stone-100"><X className="h-5 w-5" /></button>
           </div>
@@ -268,7 +269,8 @@ export default function Assistant() {
               <div key={i} className={cx('mr-4 rounded-xl rounded-bl-sm px-3 py-2', m.kind === 'error' ? 'bg-red-50 text-red-800' : 'bg-stone-100')}>
                 {m.kind === 'error' ? <p className="text-sm">{m.text}</p> : <Md text={m.text} />}
                 {m.proposals?.map((p, j) => <Proposal key={j} p={p} />)}
-                {m.kind !== 'error' && <div className="mt-1.5 text-[10px] text-stone-400">{m.kind === 'quick' ? 'Rule-based answer · computed from live data' : `AI answer · looked at: ${(m.tools || []).map((t) => TOOL_LABEL[t] || t).join(', ') || 'no tools'}`}</div>}
+                {m.kind !== 'error' && <div className="mt-1.5 text-[10px] text-stone-400">{m.kind === 'quick' ? `Rule-based answer · data: ${m.source || 'live ERP data'}` : `AI answer · looked at: ${(m.tools || []).map((t) => TOOL_LABEL[t] || t).join(', ') || 'no tools'}`}</div>}
+                {m.link && <Link to={m.link} onClick={() => setOpen(false)} className="mt-1 inline-block text-xs font-semibold text-brand-700 hover:underline">Open the screen to act on this →</Link>}
               </div>
             ))}
             {busy && <div className="flex items-center gap-2 text-xs text-stone-500"><Loader2 className="h-3.5 w-3.5 animate-spin" />{mode === 'ai' ? 'Checking the ERP…' : 'Calculating…'}</div>}

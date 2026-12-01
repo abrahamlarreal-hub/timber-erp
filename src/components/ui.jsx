@@ -213,8 +213,8 @@ export function Tabs({ tabs, value, onChange }) {
   )
 }
 
-export function Explain({ title = 'How this is calculated', children }) {
-  const [open, setOpen] = useState(false)
+export function Explain({ title = 'How this is calculated', children, defaultOpen = false }) {
+  const [open, setOpen] = useState(defaultOpen)
   return (
     <div className="rounded-lg border border-sky-100 bg-sky-50/60 text-sm text-sky-900">
       <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium">
@@ -273,5 +273,20 @@ export function DateRange({ from, to, onChange, presets = true }) {
         <Button key={l} size="sm" variant="secondary" onClick={() => set(n)}>{l}</Button>
       ))}
     </div>
+  )
+}
+
+// Short lifecycle timeline for a source record: each step can say whether it posted to the ledger
+export function Timeline({ steps }) {
+  return (
+    <ol className="flex flex-wrap items-stretch gap-2">
+      {steps.map((s, i) => (
+        <li key={i} className={cx('min-w-[150px] flex-1 rounded-lg border p-2.5 text-xs', s.done ? 'border-emerald-300 bg-emerald-50/60' : s.current ? 'border-amber-300 bg-amber-50/60' : 'border-stone-200 bg-white text-stone-400')}>
+          <div className="flex items-center gap-1.5 font-semibold text-stone-800"><span className={cx('flex h-4 w-4 items-center justify-center rounded-full text-[10px] text-white', s.done ? 'bg-emerald-600' : s.current ? 'bg-amber-500' : 'bg-stone-300')}>{s.done ? '✓' : i + 1}</span>{s.label}</div>
+          {s.date && <div className="mt-0.5 text-stone-600">{s.date}</div>}
+          <div className={cx('mt-0.5', s.posting ? 'text-brand-700' : 'italic text-stone-500')}>{s.posting || 'No financial posting yet'}</div>
+        </li>
+      ))}
+    </ol>
   )
 }

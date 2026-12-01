@@ -163,20 +163,21 @@ function ReturnForm({ orderId, onDone }) {
   const [sel_, setSel] = useState({}) // so_line_id -> [{qty, reason, disposition}]
   const [exch, setExch] = useState([])
   const [notes, setNotes] = useState('')
+  const [posted, setPosted] = useState(null)
   useEffect(() => { setSel({}) }, [orderId])
+  const retLines = Object.entries(sel_).flatMap(([id, parts]) => parts.filter((v) => Number(v.qty) > 0).map((v) => ({ so_line_id: Number(id), qty: Number(v.qty), reason_code: v.reason, disposition: v.disposition })))
+  const exLines = exch.filter((l) => Number(l.qty) > 0).map((l) => ({ item_id: l.item_id, qty: Number(l.qty) }))
+  // the same calculation the database uses when it posts — preview, posting and receipt always agree
+  const quote = useQuery({ enabled: retLines.length > 0, queryKey: ['quote_return', orderId, retLines, exLines], queryFn: () => rpc('quote_return', { p_order: orderId, p_lines: retLines, p_exchange_lines: exLines }) }).data
   const process = useAction(() => rpc('process_return', {
-    p_order: orderId,
-    p_lines: Object.entries(sel_).flatMap(([id, parts]) => parts.filter((v) => Number(v.qty) > 0).map((v) => ({ so_line_id: Number(id), qty: Number(v.qty), reason_code: v.reason, disposition: v.disposition }))),
-    p_exchange_lines: exch.length ? exch.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })) : null,
-    p_notes: notes || null,
-  }), { success: (rid) => `Return processed — inventory and financials updated`, onSuccess: onDone })
+    p_order: orderId, p_lines: retLines, p_exchange_lines: exLines.length ? exLines : null, p_notes: notes || null,
+  }), { success: () => 'Return posted — inventory and financials updated', onSuccess: (rid) => setPosted(rid) })
   if (!o) return null
+  if (posted) return <PostedReturn id={posted} onDone={onDone} />
   if (!['Fulfilled', 'Closed'].includes(o.status)) return <Card className="mt-5"><p className="text-sm">Order {o.number} is <StatusBadge status={o.status} /> — only fulfilled sales can be returned.</p></Card>
   const parts = (l) => sel_[l.id] || [{ qty: '', reason: 'CHG', disposition: 'Restock' }]
   const taken = (l) => parts(l).reduce((s, p) => s + Number(p.qty || 0), 0)
-  const refund = o.lines.reduce((s, l) => s + (Number(l.net_amount) + Number(l.tax_amount)) / Number(l.qty) * taken(l), 0)
   const over = o.lines.some((l) => taken(l) > Number(l.qty) - Number(l.qty_returned))
-  const exTotal = exch.reduce((s, l) => s + Number(l.qty) * Number(l.unit_price), 0) * (1 + taxRate)
   const setPart = (l, i, patch) => setSel({ ...sel_, [l.id]: parts(l).map((p, j) => (j === i ? { ...p, ...patch } : p)) })
   const addPart = (l) => setSel({ ...sel_, [l.id]: [...parts(l), { qty: '', reason: 'DAMAGED', disposition: 'Quality Hold' }] })
   const delPart = (l, i) => setSel({ ...sel_, [l.id]: parts(l).filter((_, j) => j !== i) })
@@ -199,8 +200,11 @@ function ReturnForm({ orderId, onDone }) {
                       <Input type="number" min="0" max={left} placeholder="Qty" className="w-20 py-1" value={p.qty} onChange={(e) => setPart(l, i, { qty: e.target.value })} />
                       <span className="text-xs text-stone-500">because</span>
                       <Select className="w-64 py-1" value={p.reason} onChange={(e) => { const r = e.target.value; setPart(l, i, { reason: r, disposition: r.startsWith('QF') || r === 'DAMAGED' ? 'Quality Hold' : 'Restock' }) }} options={reasonOpts} />
-                      <Select className="w-52 py-1" value={p.disposition} onChange={(e) => setPart(l, i, { disposition: e.target.value })} options={[{ value: 'Restock', label: 'Restock (sellable)' }, { value: 'Quality Hold', label: 'Quality Hold' }]} />
+                      <Select className="w-52 py-1" value={p.disposition} onChange={(e) => setPart(l, i, { disposition: e.target.value })} options={[{ value: 'Restock', label: 'Restock (sellable)' }, { value: 'Quality Hold', label: 'Quality Hold (not sellable)' }]} />
                       {parts(l).length > 1 && <button type="button" className="text-xs text-stone-400 hover:text-red-600" onClick={() => delPart(l, i)}>remove</button>}
+                      {Number(p.qty) > 0 && <span className={`w-full pl-1 text-[11px] ${p.disposition === 'Quality Hold' ? 'text-amber-700' : 'text-emerald-700'}`}>{p.disposition === 'Quality Hold'
+                        ? `→ Quality Hold: unavailable for sale while it is inspected (moved to the QA area, not ${o.location.name}).`
+                        : `→ Restock: back on the shelf at ${o.location.name} and available to sell — use for items in good condition.`}</span>}
                     </div>
                   ))}
                   <button type="button" className="text-xs font-medium text-brand-700 hover:underline" onClick={() => addPart(l)}>+ Split — some of these for a different reason</button>
@@ -216,12 +220,29 @@ function ReturnForm({ orderId, onDone }) {
           stockFor={(id) => Number(inv.find((r) => r.item_id === id && r.location_id === o.location_id)?.qty || 0)} />
       </div>
       <Field label="Notes" className="mt-3"><Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-stone-50 p-3">
-        <div className="text-sm">
-          Refund <b>{money(refund)}</b>{exch.length > 0 && <> · Exchange items ≈ <b>{money(exTotal)}</b> · {exTotal - refund >= 0 ? <>Customer pays <b>{money(exTotal - refund)}</b></> : <>Refund difference <b>{money(refund - exTotal)}</b></>}</>}
-        </div>
-        <div className="flex gap-2"><Button variant="secondary" onClick={onDone}>Cancel</Button>
-          <Button loading={process.isPending} disabled={refund <= 0 || over} onClick={() => process.mutate()}>{exch.length ? 'Process exchange' : 'Process return'}</Button></div>
+      <div className="mt-4 rounded-lg border border-stone-200 bg-stone-50 p-3">
+        {!quote ? <p className="text-sm text-stone-500">Enter a quantity to return to see the refund.</p> : (
+          <div className="grid gap-4 md:grid-cols-[1fr_auto]">
+            <table className="w-full max-w-md text-sm tabular-nums">
+              <tbody>
+                <tr><td className="py-0.5 text-stone-600">Original amount paid (returned items)</td><td className="text-right">{money(quote.refund_total)}</td></tr>
+                <tr><td className="py-0.5 pl-4 text-xs text-stone-500">price paid after discounts</td><td className="text-right text-xs text-stone-500">{money(quote.refund_net)}</td></tr>
+                <tr><td className="py-0.5 pl-4 text-xs text-stone-500">sales tax reversed</td><td className="text-right text-xs text-stone-500">{money(quote.refund_tax)}</td></tr>
+                {quote.replacement.length > 0 && <>
+                  <tr><td className="py-0.5 text-stone-600">Replacement total</td><td className="text-right">{money(quote.replacement_total)}</td></tr>
+                  <tr><td className="py-0.5 pl-4 text-xs text-stone-500">{quote.replacement.map((x) => `${qty(x.qty)} × ${x.name}`).join(', ')}</td><td className="text-right text-xs text-stone-500">{money(quote.replacement_net)} + {money(quote.replacement_tax)} tax</td></tr>
+                </>}
+                <tr className="border-t border-stone-300 font-semibold">
+                  <td className="pt-1.5">{quote.replacement.length ? quote.outcome : 'Customer receives'}</td>
+                  <td className={`pt-1.5 text-right text-lg ${quote.balance > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>{money(Math.abs(quote.replacement.length ? quote.balance : quote.refund_total))}</td>
+                </tr>
+                {quote.replacement.length > 0 && <tr><td colSpan={2} className="pt-0.5 text-[11px] text-stone-500">{money(quote.replacement_total)} replacement − {money(quote.refund_total)} returned = {money(quote.balance)}</td></tr>}
+              </tbody>
+            </table>
+            <div className="flex items-end gap-2"><Button variant="secondary" onClick={onDone}>Cancel</Button>
+              <Button loading={process.isPending} disabled={!retLines.length || over} onClick={() => process.mutate()}>{exLines.length ? 'Process exchange' : 'Process return'}</Button></div>
+          </div>
+        )}
       </div>
       <div className="mt-3"><Explain title="What happens in the books">
         <p><b>Inventory:</b> returned units go back to {o.location.name} at their original cost — or to <b>Quality Hold</b> (not sellable) when the reason is a quality failure, so defects are inspected before restocking or scrapping.</p>
@@ -229,6 +250,37 @@ function ReturnForm({ orderId, onDone }) {
         <p><b>Cost:</b> COGS is credited and Inventory debited by the original unit cost, so gross margin is corrected.</p>
         <p><b>Exchange:</b> the replacement is recorded as a new sale (inventory out, revenue, COGS) linked to this RMA; the customer pays or receives the difference.</p>
       </Explain></div>
+    </Card>
+  )
+}
+
+// Shown right after a return/exchange posts: what happened, where it went, and where to verify it
+function PostedReturn({ id, onDone }) {
+  const { data: r } = useQuery({ queryKey: ['posted_return', id], queryFn: () => sel(supabase.from('returns')
+    .select('*, order:sales_orders!returns_sales_order_id_fkey(id, number), exch:sales_orders!returns_exchange_order_id_fkey(id, number, total), lines:return_lines(qty, reason_code, disposition, refund_net, refund_tax, item:items(id, name, uom), location:locations(name))').eq('id', id).single()) })
+  if (!r) return <Card className="mt-5"><p className="text-sm text-stone-500">Loading…</p></Card>
+  const bal = Number(r.net_due_from_customer)
+  return (
+    <Card className="mt-5 border-2 border-emerald-300" title={<span className="flex items-center gap-2">✅ {r.number} posted — {r.kind}</span>} subtitle={`Against ${r.order?.number || 'no receipt'} · ${fmtDate(r.ts)} · by ${r.created_by_name}`}>
+      <table className="w-full text-sm">
+        <thead><tr className="text-left text-xs uppercase text-stone-500"><th className="py-1">Returned item</th><th className="text-right">Qty</th><th>Reason</th><th>Destination</th><th className="text-right">Refund (incl. tax)</th><th></th></tr></thead>
+        <tbody className="divide-y divide-stone-100">{r.lines.map((l, i) => (
+          <tr key={i}><td className="py-1.5 font-medium">{l.item.name}</td><td className="text-right">{qty(l.qty)} {l.item.uom}</td><td>{l.reason_code}</td>
+            <td>{l.disposition === 'Quality Hold' ? <Badge color="amber">Quality Hold — {l.location.name}</Badge> : <Badge color="green">Restocked — {l.location.name}</Badge>}</td>
+            <td className="text-right tabular-nums">{money(Number(l.refund_net) + Number(l.refund_tax))}</td>
+            <td className="text-right"><Link className="text-xs text-brand-700 hover:underline" to={`/inventory?item=${l.item.id}`}>Inventory movement →</Link></td></tr>))}</tbody>
+      </table>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-stone-50 p-3 text-sm">
+        <div>
+          {r.exch && <div>Replacement sale <Link className="font-medium text-brand-700 hover:underline" to={`/sales/${r.exch.id}`}>{r.exch.number}</Link>: {money(r.exch.total)}</div>}
+          <div className="text-base font-semibold">{bal > 0.004 ? `Customer owes ${money(bal)}` : bal < -0.004 ? `Customer receives ${money(-bal)}` : 'Even exchange — nothing to pay'}</div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link to={`/financials?tab=activity&q=${r.number}`}><Button size="sm" variant="secondary">Financial posting →</Button></Link>
+          {r.order && <Link to={`/sales/${r.order.id}`}><Button size="sm" variant="secondary">Original sale {r.order.number}</Button></Link>}
+          <Button size="sm" onClick={onDone}>Done</Button>
+        </div>
+      </div>
     </Card>
   )
 }

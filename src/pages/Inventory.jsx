@@ -19,6 +19,7 @@ export default function Inventory() {
   const [cat, setCat] = useState('')
   const [filter, setFilter] = useState('all')
   const [showBo, setShowBo] = useState(false)
+  const [drawerTab, setDrawerTab] = useState(params.get('item') ? 'ledger' : 'stock')
   const [openItem, setOpenItem] = useState(params.get('item') ? Number(params.get('item')) : null)
   const [scanAction, setScanAction] = useState('adjust')
   const [action, setAction] = useState(null) // {type, item}
@@ -36,6 +37,7 @@ export default function Inventory() {
   [items, locs, inv, q, cat, filter, pol])
 
   const totalValue = rows.reduce((s, r) => s + r.value, 0)
+  const avail = (r) => r.total - Number(r.p.on_hold || 0) - Number(r.p.allocated || 0) // = On hand − Allocated
   const cats = [...new Set(items.map((i) => i.category))].sort()
   return (
     <>
@@ -44,26 +46,28 @@ export default function Inventory() {
         <Stat label="Inventory value (shown)" value={money(totalValue)} sub="qty × weighted average cost" />
         <Stat label="Below reorder point" value={policy.filter((p) => p.needs_reorder).length} tone="warn" onClick={() => setFilter('low')} />
         <Stat label="Backordered items" value={policy.filter((p) => p.backordered_qty > 0).length} tone="bad" sub="Click to see who's waiting" onClick={() => setShowBo(true)} />
-        <Stat label="Units on quality hold" value={qty(policy.reduce((s, p) => s + Number(p.on_hold), 0))} onClick={() => setFilter('hold')} />
+        <Stat label="Quality Hold (units)" value={qty(policy.reduce((s, p) => s + Number(p.on_hold), 0))} sub="not available to sell" onClick={() => setFilter('hold')} />
       </div>
 
-      <Card className="mb-5" title="Scan to adjust / count / transfer" subtitle="Scan a printed label with a USB scanner or phone camera — the matching action opens for that item">
+      <Card className="mb-5 border-2 border-brand-200" title="Scan a label → Transfer, Cycle count or Adjust" subtitle="Pick the action, then scan the item's printed Code 128 label (USB scanner or phone camera) — the form opens for that exact item">
         <div className="flex flex-wrap gap-2">
           <Select className="w-48" value={scanAction} onChange={(e) => setScanAction(e.target.value)} options={[{ value: 'adjust', label: 'Adjust (reason code)' }, { value: 'count', label: 'Cycle count' }, { value: 'transfer', label: 'Transfer' }, { value: 'view', label: 'Look up item' }]} />
           <ScanInput className="min-w-[280px] flex-1" items={items} onItem={(it) => (scanAction === 'view' ? setOpenItem(it.id) : setAction({ type: scanAction, item: it }))} />
         </div>
       </Card>
 
-      <Card padded={false} title="Stock by location" actions={<>
+      <Card padded={false} title="Stock by location" subtitle={<span><b>On hand</b> = usable stock in all locations (excludes Quality Hold) · <b>Quality Hold</b> = returns/defects being inspected, not sellable · <b>Allocated</b> = promised to open orders · <b>Available to sell</b> = On hand − Allocated · <b>On order</b> = open POs + production. Locations: {locs.map((l) => `${l.code} = ${l.name}`).join(' · ')}</span>} actions={<>
         <Input placeholder="Search item, SKU, barcode…" value={q} onChange={(e) => setQ(e.target.value)} className="w-56 py-1.5" />
         <Select value={cat} onChange={(e) => setCat(e.target.value)} placeholder="All categories" options={cats.map((c) => ({ value: c, label: c }))} className="w-44 py-1.5" />
         <Select value={filter} onChange={(e) => setFilter(e.target.value)} className="w-40 py-1.5" options={[{ value: 'all', label: 'All items' }, { value: 'low', label: 'Below ROP' }, { value: 'bo', label: 'Backordered' }, { value: 'hold', label: 'On quality hold' }]} />
       </>}>
         <Table rows={rows} onRowClick={(r) => setOpenItem(r.id)} maxHeight="65vh" columns={[
           { label: 'Item', sort: (r) => r.name, render: (r) => <div className="flex items-center gap-2"><img src={productImage(r)} alt="" className="h-8 w-10 rounded object-cover" /><div><div className="font-medium">{r.name}</div><div className="text-xs text-stone-500">{r.sku} · {r.uom}</div></div></div> },
-          ...locs.map((l) => ({ label: l.code, num: true, sort: (r) => r['loc_' + l.id], render: (r) => <span className={cx(r['loc_' + l.id] === 0 && 'text-stone-300', l.kind === 'quarantine' && r['loc_' + l.id] > 0 && 'font-semibold text-amber-700')}>{qty(r['loc_' + l.id])}</span> })),
+          ...locs.map((l) => ({ label: <span title={l.name}>{l.kind === 'quarantine' ? 'Quality Hold' : l.code}</span>, num: true, sort: (r) => r['loc_' + l.id], render: (r) => <span className={cx(r['loc_' + l.id] === 0 && 'text-stone-300', l.kind === 'quarantine' && r['loc_' + l.id] > 0 && 'font-semibold text-amber-700')}>{qty(r['loc_' + l.id])}</span> })),
           { label: 'Supplier', sort: (r) => r.p.supplier_name || (r.p.is_made ? 'Made in-house' : ''), render: (r) => <span className="text-xs">{r.p.supplier_name || (r.p.is_made ? <span className="text-stone-400">Made in-house</span> : '—')}{r.p.supplier_name && <span className="block text-stone-400">{r.p.lead_time_days}d lead time</span>}</span> },
-          { label: 'Total', num: true, sort: (r) => r.total, render: (r) => <b>{qty(r.total)}</b> },
+          { label: 'On hand', num: true, sort: (r) => r.total - Number(r.p.on_hold || 0), render: (r) => <b>{qty(r.total - Number(r.p.on_hold || 0))}</b> },
+          { label: 'Allocated', num: true, sort: (r) => Number(r.p.allocated || 0), render: (r) => (Number(r.p.allocated) ? qty(r.p.allocated) : '') },
+          { label: 'Available to sell', num: true, sort: (r) => avail(r), render: (r) => <span className={avail(r) < 0 ? 'font-semibold text-red-700' : ''}>{qty(avail(r))}</span> },
           { label: 'On order', num: true, sort: (r) => Number(r.p.on_order || 0), render: (r) => (Number(r.p.on_order) ? qty(r.p.on_order) : '') },
           { label: 'ROP', num: true, sort: (r) => Number(r.p.reorder_point || 0), render: (r) => r.p.reorder_point },
           { label: 'Status', render: (r) => r.p.backordered_qty > 0
@@ -73,23 +77,24 @@ export default function Inventory() {
           { label: 'Value', num: true, sort: (r) => r.value, render: (r) => money(r.value) },
         ]} />
       </Card>
-      <ItemDrawer id={openItem} onClose={() => { setOpenItem(null); if (params.get('item')) setParams({}) }} onAction={(type, item) => setAction({ type, item })} />
-      <InvActionModal action={action} onClose={() => setAction(null)} />
+      <ItemDrawer id={openItem} initialTab={drawerTab} onClose={() => { setOpenItem(null); setDrawerTab('stock'); if (params.get('item')) setParams({}) }} onAction={(type, item) => { setOpenItem(null); setAction({ type, item }) }} />
+      <InvActionModal action={action} onClose={() => setAction(null)} onDone={(itemId) => { setDrawerTab('ledger'); setOpenItem(itemId) }} />
       <BackorderList open={showBo} onClose={() => setShowBo(false)} />
     </>
   )
 }
 
-function ItemDrawer({ id, onClose, onAction }) {
+function ItemDrawer({ id, onClose, onAction, initialTab = 'stock' }) {
   const items = useItems().data || []
   const locs = useLocations().data || []
   const inv = useInventory().data || []
   const p = (usePolicy().data || []).find((x) => x.item_id === id)
   const it = items.find((i) => i.id === id)
-  const [tab, setTab] = useState('stock')
+  const [tab, setTab] = useState(initialTab)
+  useEffect(() => { setTab(initialTab) }, [id, initialTab])
   const ledger = useQuery({
     enabled: !!id, queryKey: ['ledger', id],
-    queryFn: () => sel(supabase.from('inv_txns').select('*, location:locations(code)').eq('item_id', id).order('ts', { ascending: false }).limit(150)),
+    queryFn: () => sel(supabase.from('inv_txns').select('*, location:locations(code, name)').eq('item_id', id).order('ts', { ascending: false }).limit(150)),
   })
   if (!it) return null
   return (
@@ -108,15 +113,18 @@ function ItemDrawer({ id, onClose, onAction }) {
           <div><dt className="text-xs text-stone-500">Lead time</dt><dd>{it.lead_time_days} days</dd></div>
           <div><dt className="text-xs text-stone-500">Supplier</dt><dd>{it.supplier?.name || 'Made in-house'}</dd></div>
           <div><dt className="text-xs text-stone-500">Reorder point</dt><dd>{p?.reorder_point}</dd></div>
+          <div><dt className="text-xs text-stone-500">On hand</dt><dd>{qty(p?.on_hand)}</dd></div>
+          <div><dt className="text-xs text-stone-500">Quality Hold</dt><dd>{qty(p?.on_hold)}</dd></div>
+          <div><dt className="text-xs text-stone-500">Allocated</dt><dd>{qty(p?.allocated)}</dd></div>
+          <div><dt className="text-xs text-stone-500">Available to sell</dt><dd className="font-semibold">{qty(Number(p?.on_hand || 0) - Number(p?.allocated || 0))}</dd></div>
           <div><dt className="text-xs text-stone-500">On order</dt><dd>{qty(p?.on_order)}</dd></div>
-          <div><dt className="text-xs text-stone-500">Allocated to orders</dt><dd>{qty(p?.allocated)}</dd></div>
           <div><dt className="text-xs text-stone-500">Est. available</dt><dd>{p?.backordered_qty > 0 ? fmtDate(p.backorder_eta) : 'In stock'}</dd></div>
         </dl>
       </div>
       <Tabs value={tab} onChange={setTab} tabs={[{ value: 'stock', label: 'By location' }, { value: 'ledger', label: 'Transaction history' }]} />
       {tab === 'stock' ? (
         <Table rows={locs} columns={[
-          { label: 'Location', render: (l) => <div><b>{l.code}</b> {l.name}</div> },
+          { label: 'Location', render: (l) => <div><b>{l.name}</b> <span className="text-xs text-stone-500">({l.code})</span></div> },
           { label: 'Type', render: (l) => <Badge>{l.kind}</Badge> },
           { label: 'On hand', num: true, render: (l) => qty(inv.find((x) => x.item_id === id && x.location_id === l.id)?.qty || 0) },
           { label: 'Value', num: true, render: (l) => money((inv.find((x) => x.item_id === id && x.location_id === l.id)?.qty || 0) * it.avg_cost) },
@@ -125,7 +133,7 @@ function ItemDrawer({ id, onClose, onAction }) {
         <Table rows={ledger.data || []} maxHeight={360} dense columns={[
           { label: 'When', render: (t) => fmtDateTime(t.ts) },
           { label: 'Type', render: (t) => <Badge color={t.qty > 0 ? 'green' : 'gray'}>{t.txn_type.replace('_', ' ')}</Badge> },
-          { label: 'Loc', render: (t) => t.location.code },
+          { label: 'Location', render: (t) => t.location.name },
           { label: 'Qty', num: true, render: (t) => <span className={t.qty > 0 ? 'text-emerald-700' : 'text-stone-700'}>{t.qty > 0 ? '+' : ''}{qty(t.qty)}</span> },
           { label: 'Unit cost', num: true, render: (t) => money(t.unit_cost) },
           { label: 'Reason', render: (t) => t.reason_code || '' },
@@ -137,7 +145,7 @@ function ItemDrawer({ id, onClose, onAction }) {
   )
 }
 
-export function InvActionModal({ action, onClose }) {
+export function InvActionModal({ action, onClose, onDone }) {
   const locs = useLocations().data || []
   const inv = useInventory().data || []
   const reasons = (useReasons().data || []).filter((r) => r.category === 'adjustment' || r.code.startsWith('QF'))
@@ -149,10 +157,26 @@ export function InvActionModal({ action, onClose }) {
     if (action.type === 'transfer') return rpc('transfer_inventory', { p_item: it.id, p_from: Number(f.from), p_to: Number(f.to), p_qty: Number(f.qty), p_note: f.note || null })
     if (action.type === 'adjust') return rpc('adjust_inventory', { p_item: it.id, p_loc: Number(f.loc), p_qty_change: Number(f.qty) * (f.direction === '-' ? -1 : 1), p_reason: f.reason, p_note: f.note || null })
     return rpc('cycle_count', { p_item: it.id, p_loc: Number(f.loc), p_counted: Number(f.qty), p_reason: f.reason, p_note: f.note || null })
-  }, { success: (d) => (action.type === 'count' ? `Count saved — variance ${d > 0 ? '+' : ''}${qty(d)}` : 'Inventory updated'), onSuccess: onClose })
+  }, { success: (d) => (action.type === 'count' ? `Count saved — variance ${d > 0 ? '+' : ''}${qty(d)} (${f.reason}). Showing the new record in the item's history.`
+        : action.type === 'transfer' ? `Transferred ${qty(f.qty)} ${it.uom} — company inventory value unchanged. Showing the movement in the item's history.`
+        : `Adjusted ${f.direction}${qty(f.qty)} ${it.uom} with reason ${f.reason}. Showing the record in the item's history.`),
+      onSuccess: () => { onClose(); onDone?.(it.id) } })
   if (!action) return null
   const title = { transfer: 'Transfer between locations', adjust: 'Inventory adjustment', count: 'Cycle count' }[action.type]
   const locOpts = locs.map((l) => ({ value: l.id, label: `${l.name} (on hand ${qty(onHand(l.id))})` }))
+  const nm = (lid) => locs.find((l) => l.id === Number(lid))?.name
+  const q = Number(f.qty || 0)
+  const cost = Number(it.avg_cost || it.standard_cost || 0)
+  const preview = action.type === 'transfer' ? (f.from && f.to && q > 0 && <>
+      <div>{nm(f.from)}: <b>{qty(onHand(f.from))} → {qty(onHand(f.from) - q)}</b> {it.uom}{onHand(f.from) - q < 0 && <span className="ml-1 font-semibold text-red-600">not enough stock</span>}</div>
+      <div>{nm(f.to)}: <b>{qty(onHand(f.to))} → {qty(onHand(f.to) + q)}</b> {it.uom}</div>
+      <div className="text-xs text-stone-500">Total company inventory value unchanged ($0) — the stock just moves.</div></>)
+    : action.type === 'adjust' ? (f.loc && q > 0 && <>
+      <div>{nm(f.loc)}: <b>{qty(onHand(f.loc))} → {qty(onHand(f.loc) + (f.direction === '-' ? -q : q))}</b> {it.uom}</div>
+      <div className="text-xs text-stone-500">Inventory {f.direction === '-' ? '▼' : '▲'} {money(q * cost)} at average cost {money(cost)} · reason <b>{f.reason}</b> saved on the record</div></>)
+    : (f.loc && f.qty !== '' && <>
+      <div>{nm(f.loc)}: system <b>{qty(onHand(f.loc))}</b> → counted <b>{qty(q)}</b> = variance <b className={q - onHand(f.loc) < 0 ? 'text-red-700' : 'text-emerald-700'}>{q - onHand(f.loc) > 0 ? '+' : ''}{qty(q - onHand(f.loc))}</b></div>
+      <div className="text-xs text-stone-500">Inventory {q - onHand(f.loc) < 0 ? '▼' : '▲'} {money(Math.abs(q - onHand(f.loc)) * cost)} · reason <b>{f.reason}</b> saved on the record</div></>)
   return (
     <Modal open={!!action} onClose={onClose} title={`${title}: ${it.name}`}
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={run.isPending} onClick={() => run.mutate()}>Save</Button></>}>
@@ -172,6 +196,7 @@ export function InvActionModal({ action, onClose }) {
           {action.type !== 'transfer' && <Field label="Reason code"><Select value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} options={reasons.map((r) => ({ value: r.code, label: `${r.code} — ${r.description}` }))} /></Field>}
         </div>
         <Field label="Note"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+        {preview && <div className="rounded-lg border border-brand-200 bg-brand-50/50 p-3 text-sm"><div className="text-xs font-semibold uppercase tracking-wide text-stone-500">Preview of the change</div>{preview}</div>}
         {action.type !== 'transfer' && <p className="text-xs text-stone-500">Adjustments are valued at weighted-average cost and posted to the “Inventory Shrinkage &amp; Adjustments” expense account on the P&amp;L.</p>}
       </div>
     </Modal>
@@ -192,7 +217,9 @@ function BackorderList({ open, onClose }) {
           { label: 'Customer', sort: (r) => r.customer || '', render: (r) => <div>{r.customer || 'Walk-in'}{r.phone && <div className="text-xs text-stone-500">{r.phone}</div>}</div> },
           { label: 'On backorder since', sort: (r) => r.since, render: (r) => <span>{fmtDate(r.since)}<span className="block text-xs text-red-600">{Math.max(0, Math.round((Date.now() - new Date(r.since + 'T12:00:00')) / 864e5))} days</span></span> },
           { label: 'Deliver to', render: (r) => <span className="block min-w-[170px] max-w-[230px] whitespace-normal text-xs">{r.deliver_to}</span> },
-          { label: 'Est. available', sort: (r) => r.eta, render: (r) => <b>{fmtDate(r.eta)}</b> },
+          { label: 'Est. available', sort: (r) => r.eta, render: (r) => <div><b>{fmtDate(r.eta)}</b>
+              <div className={cx('mt-0.5 max-w-[200px] whitespace-normal text-[11px]', r.cover_ref ? 'text-emerald-700' : 'text-amber-700')}>{r.cover_ref ? <>Based on open order <b>{r.cover_ref}</b> due {fmtDate(r.cover_due)}</> : r.eta_basis}</div>
+              {Number(r.uncovered) > 0 && Number(r.incoming_total) > 0 && <div className="text-[11px] font-semibold text-red-700">{qty(r.uncovered)} still uncovered by any order</div>}</div> },
         ]} />
       )}
       <p className="mt-3 text-xs text-stone-500">An order line is backordered when its due date has arrived and there isn't enough stock to fill it (orders due first get stock first). The estimated date comes from open purchase / production orders, or the supplier's lead time if nothing is on order. Click a row to open the order.</p>

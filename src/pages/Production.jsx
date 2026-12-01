@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts'
 import { Factory, Plus, Play, CheckCircle2, XCircle, ChevronDown, ChevronRight } from 'lucide-react'
 import { BomBreakdown } from '../components/BomTree.jsx'
@@ -15,6 +16,8 @@ export default function Production() {
   const [create, setCreate] = useState(false)
   const [complete, setComplete] = useState(null)
   const [start, setStart] = useState(null)
+  const [done, setDone] = useState(null) // last completed order, for the confirmation banner
+  const doneMo = useQuery({ enabled: !!done, queryKey: ['done_mo', done?.id], queryFn: () => sel(supabase.from('production_orders').select('number, unit_cost, qty_good, qty_scrapped, started_at, finished_at, item_id, item:items(name, uom), location:locations(name)').eq('id', done.id).single()) }).data
   const { data: orders = [] } = useQuery({
     queryKey: ['production_orders'],
     queryFn: () => sel(supabase.from('production_orders').select('*, item:items(name, sku, uom, category, item_type), location:locations(code)').order('created_at', { ascending: false }).limit(200)),
@@ -33,6 +36,13 @@ export default function Production() {
       <PageHeader icon={Factory} title="Production Orders" subtitle="Build finished goods and kits. Starting an order issues components per the BOM; completing it receives good units at rolled-up cost."
         actions={<Button onClick={() => setCreate(true)}><Plus className="h-4 w-4" />New production order</Button>} />
       <Tabs value={tab} onChange={setTab} tabs={[{ value: 'orders', label: `Open orders (${open.length})` }, { value: 'history', label: 'All orders' }, { value: 'forecast', label: 'Forecast & build plan' }, { value: 'report', label: 'Production & quality report' }]} />
+      {done && doneMo && (
+        <div className="mb-4 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-4 text-sm">
+          <div className="font-semibold">✅ {doneMo.number} completed — {qty(doneMo.qty_good)} {doneMo.item.uom} {doneMo.item.name} received into {doneMo.location.name}</div>
+          <div className="mt-1">Rolled-up cost <b>{money(doneMo.unit_cost)}</b> per unit · inventory value +{money(Number(doneMo.qty_good) * Number(doneMo.unit_cost))} (moved out of work in process){Number(doneMo.qty_scrapped) > 0 && <> · scrapped {qty(doneMo.qty_scrapped)} ({done.reason}) expensed</>} · started {fmtDateTime(doneMo.started_at)}, finished {fmtDateTime(doneMo.finished_at)}</div>
+          <div className="mt-2 flex flex-wrap gap-3 text-xs"><Link className="font-medium text-brand-700 hover:underline" to={`/inventory?item=${doneMo.item_id}`}>Inventory movement →</Link><Link className="font-medium text-brand-700 hover:underline" to={`/financials?tab=activity&q=${doneMo.number}`}>Financial postings →</Link><button className="text-stone-500 underline" onClick={() => setDone(null)}>dismiss</button></div>
+        </div>
+      )}
       {tab === 'forecast' ? <ProductionForecast /> : tab === 'report' ? <ProductionReport /> : (
         <Card padded={false}>
           <div className="flex flex-wrap items-end gap-3 border-b border-stone-100 p-3">
@@ -65,7 +75,7 @@ export default function Production() {
       )}
       <CreateMO open={create} onClose={() => setCreate(false)} />
       <StartMO order={start} onClose={() => setStart(null)} />
-      <CompleteMO order={complete} onClose={() => setComplete(null)} />
+      <CompleteMO order={complete} onClose={() => setComplete(null)} onDone={setDone} />
     </>
   )
 }
@@ -133,12 +143,12 @@ function StartMO({ order, onClose }) {
   )
 }
 
-function CompleteMO({ order, onClose }) {
+function CompleteMO({ order, onClose, onDone }) {
   const reasons = (useReasons().data || []).filter((r) => r.category === 'quality')
   const [f, setF] = useState({})
   useEffect(() => { if (order) setF({ good: order.qty_started, scrap: 0, rework: 0, reason: '', notes: '' }) }, [order])
   const go = useAction(() => rpc('complete_production_order', { p_id: order.id, p_good: Number(f.good), p_scrapped: Number(f.scrap), p_reworked: Number(f.rework), p_reason: f.reason || null, p_notes: f.notes || null }),
-    { success: 'Completed — good units received into inventory at rolled-up cost', onSuccess: onClose })
+    { success: 'Completed — good units received into inventory at rolled-up cost', onSuccess: () => { onDone?.({ ...order, good: Number(f.good), scrap: Number(f.scrap), rework: Number(f.rework), reason: f.reason }); onClose() } })
   if (!order) return null
   const sum = Number(f.good || 0) + Number(f.scrap || 0)
   return (

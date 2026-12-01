@@ -180,7 +180,7 @@ export default function POS() {
           </div>
         </Card>
       </div>
-      <ReceiptModal id={receipt} onClose={() => setReceipt(null)} />
+      <ReceiptModal id={receipt} onClose={() => setReceipt(null)} confirm />
       <Modal open={pickList} onClose={() => setPickList(false)} title={`Pickups waiting at ${locs.find((l) => l.id === locationId)?.name || ''}`} wide>
         <Input placeholder="Search customer or order number…" value={pq} onChange={(e) => setPq(e.target.value)} className="mb-3" autoFocus />
         {pickups.filter((o) => !pq || `${o.number} ${o.customer?.name}`.toLowerCase().includes(pq.toLowerCase())).map((o) => (

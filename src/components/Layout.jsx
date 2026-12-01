@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, ShoppingCart, ClipboardList, Undo2, Boxes, Package, Factory, Truck, Building2,
-  RefreshCcw, Network, Landmark, BarChart3, Users, Settings, Info, LogOut, Menu, Tag, Radio, TrendingUp, ShoppingBag,
+  RefreshCcw, Network, Landmark, BarChart3, Users, Settings, Info, LogOut, Menu, Tag, Radio, TrendingUp, ShoppingBag, Bot,
 } from 'lucide-react'
 import { useAuth } from '../lib/auth.jsx'
 import { useRealtimeSync } from '../lib/realtime.js'
@@ -37,6 +37,7 @@ const NAV = [
   ] },
   { group: 'System', items: [
     { to: '/settings', label: 'Settings & Users', icon: Settings },
+    { to: '/assistants', label: 'AI Assistants', icon: Bot },
     { to: '/about', label: 'About / Tech Stack', icon: Info },
   ] },
 ]

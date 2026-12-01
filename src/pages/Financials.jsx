@@ -1,25 +1,50 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend, PieChart, Pie, Cell, ComposedChart, Line, ReferenceLine } from 'recharts'
 import { Landmark, Plus } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
-import { useRpcQuery, useAction } from '../lib/hooks'
-import { money, money0, pct, num, isoDate, addDays, fmtDateTime, qty, fmtShort } from '../lib/format'
+import { useRpcQuery, useAction, useLocations } from '../lib/hooks'
+import { money, money0, pct, num, isoDate, addDays, fmtDateTime, qty, fmtShort, fmtDate } from '../lib/format'
 import { Card, PageHeader, Tabs, DateRange, Stat, Table, Spinner, Explain, Button, Modal, Field, Select, Input, Badge, cx } from '../components/ui.jsx'
 
 const COLORS = ['#7a5632', '#2f7a55', '#c2a47a', '#0ea5e9', '#a855f7', '#f59e0b', '#64748b']
 
+const PRIMARY = [{ value: 'overview', label: 'Overview' }, { value: 'pnl', label: 'Profit & Loss' }, { value: 'inventory', label: 'Inventory' }, { value: 'activity', label: 'Financial Activity' }]
+const SECONDARY = [{ value: 'cash', label: 'Cash flow' }, { value: 'daily', label: 'Daily account changes' }, { value: 'prices', label: 'Price & cost history' }, { value: 'gl', label: 'General ledger' }]
+// P&L lines → the ledger account behind them (for click-through to Financial Activity)
+const PNL_ACCT = { gross_sales: 'Sales Revenue', discounts: 'Sales Discounts', returns: 'Sales Returns & Allowances', cogs: 'Cost of Goods Sold', wages: 'Wages', rent: 'Rent',
+  utilities: 'Utilities', marketing: 'Marketing', production_scrap: 'Production Scrap', shrinkage: 'Inventory Shrinkage & Adjustments', other: 'Other Operating Expense' }
+
 export default function Financials() {
-  const [tab, setTab] = useState('pnl')
-  const [r, setR] = useState({ from: addDays(isoDate(), -181), to: isoDate() })
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab') || 'overview'
+  const r = { from: params.get('from') || addDays(isoDate(), -29), to: params.get('to') || isoDate() }
+  const go = (patch) => { const n = new URLSearchParams(params); Object.entries(patch).forEach(([k, v]) => (v == null || v === '' ? n.delete(k) : n.set(k, v))); setParams(n) }
+  const setTab = (t) => go({ tab: t, q: null, account: null, kind: null })
+  // open Financial Activity filtered to the ledger account behind a total, for the same dates
+  const drill = (account) => go({ tab: 'activity', account, q: null, kind: null })
+  const dated = ['overview', 'pnl', 'inventory', 'activity', 'gl'].includes(tab)
   return (
     <>
-      <PageHeader icon={Landmark} title="Financial Reporting" subtitle="Profit & loss, inventory valuation and turnover — computed live from the general ledger and inventory transactions" />
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'pnl', label: 'Profit & Loss' }, { value: 'valuation', label: 'Inventory valuation' }, { value: 'turnover', label: 'Inventory turnover' }, { value: 'cash', label: 'Cash-flow forecast' }, { value: 'daily', label: 'Daily transactions' }, { value: 'prices', label: 'Price & cost history' }, { value: 'gl', label: 'General ledger' }]} />
-      {!['valuation', 'cash', 'prices', 'daily'].includes(tab) && <Card className="mb-5"><DateRange from={r.from} to={r.to} onChange={(from, to) => setR({ from, to })} /></Card>}
-      {tab === 'pnl' && <PnL r={r} />}
-      {tab === 'valuation' && <Valuation />}
-      {tab === 'turnover' && <Turnover r={r} />}
+      <PageHeader icon={Landmark} title="Financials" subtitle="How is the business doing, and which transactions changed the numbers? Everything is computed live from the general ledger." />
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3 border-b border-stone-200">
+        <div className="flex flex-wrap gap-1">
+          {PRIMARY.map((t) => <button key={t.value} onClick={() => setTab(t.value)} className={cx('-mb-px border-b-2 px-4 py-2.5 text-sm font-semibold', tab === t.value ? 'border-brand-700 text-brand-800' : 'border-transparent text-stone-500 hover:text-stone-800')}>{t.label}</button>)}
+        </div>
+        <div className="flex flex-wrap items-center gap-1 pb-1.5 text-xs">
+          <span className="text-stone-400">More:</span>
+          {SECONDARY.map((t) => <button key={t.value} onClick={() => setTab(t.value)} className={cx('rounded-full px-2.5 py-1', tab === t.value ? 'bg-brand-100 font-semibold text-brand-800' : 'text-stone-600 hover:bg-stone-100')}>{t.label}</button>)}
+        </div>
+      </div>
+      {dated && <Card className="mb-5"><div className="flex flex-wrap items-center justify-between gap-3">
+        <DateRange from={r.from} to={r.to} onChange={(from, to) => go({ from, to })} />
+        <span className="text-xs text-stone-500">Period figures cover <b>{fmtShort(r.from)} – {fmtShort(r.to)}</b> · balances are as of the end of <b>{fmtShort(r.to)}</b> · same dates on every tab</span>
+      </div></Card>}
+      {tab === 'overview' && <Overview r={r} drill={drill} setTab={setTab} />}
+      {tab === 'pnl' && <PnL r={r} drill={drill} />}
+      {tab === 'inventory' && <div className="space-y-6"><Valuation /><Turnover r={r} /></div>}
+      {tab === 'activity' && <FinancialActivity r={r} params={params} go={go} />}
       {tab === 'cash' && <CashForecast />}
       {tab === 'daily' && <DailyTransactions />}
       {tab === 'prices' && <PriceHistory />}
@@ -28,48 +53,191 @@ export default function Financials() {
   )
 }
 
-function PnL({ r }) {
+function Overview({ r, drill, setTab }) {
   const { data: p } = useRpcQuery('pnl', { p_from: r.from, p_to: r.to })
-  const [exp, setExp] = useState(false)
-  if (!p) return <Spinner />
-  const L = ({ label, v, bold, indent, neg, border }) => (
-    <div className={cx('flex justify-between py-1.5 text-sm', bold && 'font-semibold', border && 'border-t border-stone-300', indent && 'pl-5 text-stone-600')}>
-      <span>{label}</span><span className="tabular-nums">{neg ? `(${money(v)})` : money(v)}</span>
-    </div>
-  )
+  const { data: b } = useRpcQuery('balances_asof', { p_date: r.to })
+  const { data: act } = useRpcQuery('financial_activity', { p_from: r.from, p_to: r.to, p_limit: 8 })
+  if (!p || !b) return <Spinner />
+  const Tile = ({ label, value, sub, onClick, tone }) => (
+    <button onClick={onClick} className="rounded-xl border border-stone-200 bg-white p-4 text-left shadow-sm hover:border-brand-300">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-stone-500">{label}</div>
+      <div className={cx('mt-1 text-2xl font-bold tabular-nums', tone)}>{value}</div>
+      <div className="text-[11px] text-stone-500">{sub}</div>
+    </button>)
   return (
-    <div className="grid gap-5 lg:grid-cols-5">
-      <Card className="lg:col-span-2" title="Income statement" subtitle={`${r.from} → ${r.to}`} actions={<Button size="sm" variant="secondary" onClick={() => setExp(true)}><Plus className="h-3.5 w-3.5" />Record expense</Button>}>
-        <L label="Gross sales" v={p.gross_sales} />
-        <L label="Less: discounts" v={p.discounts} indent neg />
-        <L label="Less: returns & allowances" v={p.returns} indent neg />
-        <L label="Net sales" v={p.net_sales} bold border />
-        <L label="Cost of goods sold" v={p.cogs} indent neg />
-        <L label={`Gross profit (${pct(p.gross_margin_pct)} margin)`} v={p.gross_profit} bold border />
-        <div className="mt-2 text-xs font-semibold uppercase tracking-wide text-stone-500">Operating expenses</div>
-        <L label="Wages" v={p.wages} indent /><L label="Rent" v={p.rent} indent /><L label="Utilities" v={p.utilities} indent /><L label="Marketing" v={p.marketing} indent />
-        <L label="Production scrap" v={p.production_scrap} indent /><L label="Inventory shrinkage & adjustments" v={p.shrinkage} indent />
-        {Number(p.other) !== 0 && <L label="Other" v={p.other} indent />}
-        <L label="Total operating expenses" v={p.operating_expenses} border />
-        <div className={cx('mt-2 flex justify-between rounded-lg px-3 py-2 text-base font-bold', p.net_income >= 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800')}><span>Net income</span><span>{money(p.net_income)}</span></div>
-      </Card>
-      <div className="space-y-5 lg:col-span-3">
-        <div className="grid grid-cols-3 gap-3">
-          <Stat label="Net sales" value={money0(p.net_sales)} /><Stat label="Gross margin" value={pct(p.gross_margin_pct)} /><Stat label="Net margin" value={pct(p.net_sales ? (p.net_income / p.net_sales) * 100 : null)} tone={p.net_income >= 0 ? 'good' : 'bad'} />
-        </div>
-        <Card title="Monthly trend">
-          <div className="h-72"><ResponsiveContainer><BarChart data={p.months.map((m) => ({ ...m, profit: m.net_sales - m.cogs - m.expenses }))}>
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <Tile label="Net sales" value={money0(p.net_sales)} sub="period · sales − discounts − returns" onClick={() => drill('Sales Revenue')} />
+        <Tile label="Gross profit" value={money0(p.gross_profit)} sub={`period · ${pct(p.gross_margin_pct)} margin`} onClick={() => setTab('pnl')} />
+        <Tile label="Net income" value={money0(p.net_income)} sub="period · after operating expenses" tone={p.net_income >= 0 ? 'text-emerald-700' : 'text-red-700'} onClick={() => setTab('pnl')} />
+        <Tile label="Cash on hand" value={money0(b.cash)} sub={`balance as of ${fmtShort(b.as_of)}`} onClick={() => drill('Cash')} />
+        <Tile label="Inventory value" value={money0(b.inventory)} sub={`balance as of ${fmtShort(b.as_of)} · weighted avg cost`} onClick={() => setTab('inventory')} />
+      </div>
+      <div className="grid gap-5 lg:grid-cols-5">
+        <Card className="lg:col-span-3" title="Monthly results" subtitle="Net sales, cost of goods sold, operating expenses and net income by month in the selected period">
+          <div className="h-64"><ResponsiveContainer><BarChart data={p.months.map((m) => ({ ...m, profit: m.net_sales - m.cogs - m.expenses }))}>
             <CartesianGrid strokeDasharray="3 3" stroke="#eee" /><XAxis dataKey="month" tick={{ fontSize: 11 }} /><YAxis tickFormatter={(v) => '$' + Math.round(v / 1000) + 'k'} tick={{ fontSize: 11 }} />
             <Tooltip formatter={(v) => money(v)} /><Legend />
             <Bar dataKey="net_sales" name="Net sales" fill="#c2a47a" /><Bar dataKey="cogs" name="COGS" fill="#7a5632" /><Bar dataKey="expenses" name="Operating exp." fill="#94a3b8" /><Bar dataKey="profit" name="Net income" fill="#2f7a55" />
           </BarChart></ResponsiveContainer></div>
         </Card>
-        <Explain title="Where these numbers come from">
-          <p>Every POS sale, order fulfillment, return, receipt, production completion, adjustment and payment posts balanced debit/credit entries to the general ledger inside the same database transaction. The P&amp;L simply sums those entries for the date range — so a sale entered on any screen shows up here instantly.</p>
-          <p><b>COGS</b> uses the perpetual weighted-average cost at the moment each unit ships; returns reverse it at the original cost.</p>
+        <Card className="lg:col-span-2" title="Other balances" subtitle={`as of ${fmtShort(b.as_of)}`}>
+          {[['Customers owe us (Receivables)', b.receivables, 'Accounts Receivable'], ['We owe suppliers (Payables)', b.payables, 'Accounts Payable'], ['Sales tax collected, not yet paid', b.sales_tax, 'Sales Tax Payable'], ['Work in process', b.wip, 'Work in Process']].map(([l, v, a]) => (
+            <button key={l} onClick={() => drill(a)} className="flex w-full justify-between border-b border-stone-100 py-2 text-sm hover:bg-stone-50"><span className="text-stone-600">{l}</span><span className="font-semibold tabular-nums">{money(v)}</span></button>))}
+          <p className="mt-2 text-[11px] text-stone-500">Click any figure to see the transactions behind it.</p>
+        </Card>
+      </div>
+      <Card padded={false} title="Latest posted transactions" subtitle="The most recent events that changed the books" actions={<Button size="sm" variant="secondary" onClick={() => setTab('activity')}>Open Financial Activity →</Button>}>
+        <ActivityTable rows={act?.rows || []} compact />
+      </Card>
+    </div>
+  )
+}
+
+function PnL({ r, drill }) {
+  const { data: p } = useRpcQuery('pnl', { p_from: r.from, p_to: r.to })
+  const [exp, setExp] = useState(false)
+  const [open, setOpen] = useState({ sales: false, opex: true })
+  if (!p) return <Spinner />
+  const Amt = ({ k, v, neg }) => (PNL_ACCT[k]
+    ? <button title="See the transactions behind this total" onClick={() => drill(PNL_ACCT[k])} className="tabular-nums text-brand-800 underline decoration-dotted underline-offset-2 hover:text-brand-600">{neg ? `(${money(v)})` : money(v)}</button>
+    : <span className="tabular-nums">{neg ? `(${money(v)})` : money(v)}</span>)
+  const Row = ({ label, k, v, neg, indent, bold, border, toggle, isOpen }) => (
+    <div className={cx('flex items-center justify-between py-1.5 text-sm', bold && 'font-semibold', border && 'border-t border-stone-300', indent && 'pl-6 text-stone-600')}>
+      <span className="flex items-center gap-1">{toggle && <button onClick={toggle} className="text-stone-400">{isOpen ? '▾' : '▸'}</button>}{label}</span><Amt k={k} v={v} neg={neg} />
+    </div>)
+  const opex = [['Wages', 'wages'], ['Rent', 'rent'], ['Utilities', 'utilities'], ['Marketing', 'marketing'], ['Production scrap', 'production_scrap'], ['Inventory shrinkage & adjustments', 'shrinkage'], ['Other', 'other']].filter(([, k]) => Number(p[k]) !== 0)
+  return (
+    <div className="grid gap-5 lg:grid-cols-5">
+      <Card className="lg:col-span-3" title="Income statement" subtitle={`${fmtDate(r.from)} → ${fmtDate(r.to)} · click any underlined amount to see the transactions behind it`} actions={<Button size="sm" variant="secondary" onClick={() => setExp(true)}><Plus className="h-3.5 w-3.5" />Record expense</Button>}>
+        <Row label="Sales (gross)" k="gross_sales" v={p.gross_sales} toggle={() => setOpen({ ...open, sales: !open.sales })} isOpen={open.sales} />
+        {open.sales && <><Row label="Less: discounts" k="discounts" v={p.discounts} indent neg /><Row label="Less: returns & allowances" k="returns" v={p.returns} indent neg /></>}
+        {!open.sales && <Row label="Less: discounts and returns" v={Number(p.discounts) + Number(p.returns)} indent neg toggle={() => setOpen({ ...open, sales: true })} isOpen={false} />}
+        <Row label="Net sales" v={p.net_sales} bold border />
+        <Row label="Less: cost of goods sold" k="cogs" v={p.cogs} indent neg />
+        <Row label={`Gross profit (${pct(p.gross_margin_pct)} margin)`} v={p.gross_profit} bold border />
+        <Row label="Operating expenses" v={p.operating_expenses} neg toggle={() => setOpen({ ...open, opex: !open.opex })} isOpen={open.opex} />
+        {open.opex && opex.map(([l, k]) => <Row key={k} label={l} k={k} v={p[k]} indent />)}
+        <div className={cx('mt-2 flex justify-between rounded-lg px-3 py-2 text-base font-bold', p.net_income >= 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800')}><span>Net income</span><span className="tabular-nums">{money(p.net_income)}</span></div>
+        <p className="mt-2 text-[11px] text-stone-500">Sales → Discounts and Returns → Net Sales → COGS → Gross Profit → Operating Expenses → Net Income. Amounts in parentheses reduce profit.</p>
+      </Card>
+      <div className="space-y-5 lg:col-span-2">
+        <div className="grid grid-cols-2 gap-3">
+          <Stat label="Gross margin" value={pct(p.gross_margin_pct)} /><Stat label="Net margin" value={pct(p.net_sales ? (p.net_income / p.net_sales) * 100 : null)} tone={p.net_income >= 0 ? 'good' : 'bad'} />
+        </div>
+        <Explain title="Where these numbers come from" defaultOpen>
+          <p><b>Net sales</b> = credits to Sales Revenue − Sales Discounts − Sales Returns &amp; Allowances posted in the period (POS sales and fulfilled orders post revenue; returns post to the contra account).</p>
+          <p><b>COGS</b> = units shipped × weighted-average cost at the moment each sale posted; returns reverse it at the original cost.</p>
+          <p><b>Operating expenses</b> = payroll, rent, utilities and marketing postings, plus production scrap and inventory adjustments.</p>
+          <p>Click any underlined amount: Financial Activity opens filtered to that account and these dates, and its total reconciles to the amount shown here.</p>
         </Explain>
       </div>
       <ExpenseModal open={exp} onClose={() => setExp(false)} />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- Financial Activity
+const KIND_COLOR = { 'POS sale': 'green', 'Sales order fulfilled': 'green', 'Customer payment': 'blue', 'Customer prepayment': 'blue', 'Purchase receipt': 'brown', 'Supplier payment': 'amber', 'Return / refund': 'red', 'Return / exchange': 'red', 'Return — store credit': 'red', 'Exchange — replacement sale': 'green', 'Inventory adjustment': 'amber', 'Operating expense': 'gray', 'Sales tax paid': 'gray' }
+function impact(e) {
+  const out = []; const n = (v) => Math.abs(Number(v)) > 0.004
+  const netSales = Number(e.revenue) - Number(e.discounts) - Number(e.returns)
+  if (n(netSales)) out.push([netSales > 0 ? 'Revenue' : 'Revenue reversed', netSales])
+  if (n(e.tax)) out.push(['Sales tax', Number(e.tax)])
+  if (n(e.cogs)) out.push(['COGS', Number(e.cogs)])
+  if (n(e.inventory)) out.push(['Inventory', Number(e.inventory)])
+  if (n(e.wip)) out.push(['Work in process', Number(e.wip)])
+  if (n(e.cash)) out.push(['Cash', Number(e.cash)])
+  if (n(e.receivables)) out.push(['Receivables', Number(e.receivables)])
+  if (n(e.payables)) out.push(['Payables', Number(e.payables)])
+  if (n(e.expense)) out.push(['Expense', Number(e.expense)])
+  if (n(e.other_liab)) out.push(['Customer credit/deposit', Number(e.other_liab)])
+  return out
+}
+function explain(e) {
+  const m = (v) => money(Math.abs(Number(v)))
+  const ns = Number(e.revenue) - Number(e.discounts) - Number(e.returns)
+  switch (e.kind) {
+    case 'POS sale': return `Sold for ${m(ns)} + ${m(e.tax)} tax; customer paid ${m(e.cash)}${Number(e.other_liab) < 0 ? ' (part with store credit)' : ''}. Goods costing ${m(e.cogs)} left inventory.`
+    case 'Sales order fulfilled': case 'Exchange — replacement sale': return `Shipped/handed over: revenue ${m(ns)} + ${m(e.tax)} tax${Number(e.receivables) ? `, customer owes ${m(e.receivables)}` : Number(e.other_liab) ? ', paid from their prepayment' : ''}. COGS ${m(e.cogs)}, inventory down ${m(e.inventory)}.`
+    case 'Customer payment': return `Collected ${m(e.cash)}; the customer's balance (receivables) went down by ${m(e.receivables)}.`
+    case 'Customer prepayment': return `Customer paid ${m(e.cash)} online before pickup — held as a deposit until the order is handed over.`
+    case 'Purchase receipt': return `Goods received: inventory up ${m(e.inventory)}; we now owe the supplier ${m(e.payables)}.`
+    case 'Supplier payment': return `Paid the supplier ${m(e.cash)}; payables down ${m(e.payables)}.`
+    case 'Production started — components issued': return `Components worth ${m(e.wip)} moved from inventory into work in process.`
+    case 'Production completed': return `Finished goods received into inventory at rolled-up cost ${m(e.inventory)}${Number(e.expense) ? `; scrap of ${m(e.expense)} expensed` : ''}.`
+    case 'Return / refund': case 'Return / exchange': return `Revenue reversed ${m(ns)} and tax ${m(e.tax)}; ${Number(e.cash) ? `refund ${m(e.cash)} in cash` : Number(e.receivables) ? `customer balance reduced ${m(e.receivables)}` : 'refunded'}. Original cost ${m(e.cogs)} back into inventory.${e.related ? ` Replacement sale ${e.related}.` : ''}`
+    case 'Return — store credit': return `No-receipt return: revenue reversed ${m(ns)}, store credit of ${m(e.other_liab)} owed to the customer; cost ${m(e.inventory)} back into inventory.`
+    case 'Inventory adjustment': return `${e.memo}: inventory ${Number(e.inventory) >= 0 ? 'up' : 'down'} ${m(e.inventory)} (shrinkage & adjustments expense ${Number(e.expense) >= 0 ? '+' : '−'}${m(e.expense)}).`
+    case 'Operating expense': return `${e.memo}: expense ${m(e.expense)} paid from cash.`
+    case 'Sales tax paid': return `Remitted ${m(e.cash)} of collected sales tax to the state.`
+    case 'Transfer (no financial change)': return `${e.memo} (${e.location}). Stock moved between locations — $0 change in total inventory value.`
+    default: return e.memo
+  }
+}
+function ActivityTable({ rows, compact }) {
+  const [open, setOpen] = useState(null)
+  return (
+    <Table rows={rows} rowKey="k" dense={compact} maxHeight={compact ? undefined : '68vh'} empty="No posted transactions match."
+      expanded={open} onRowClick={(e) => setOpen(open === e.k ? null : e.k)}
+      renderExpanded={(e) => (
+        <div className="grid gap-4 md:grid-cols-[1fr_auto]">
+          <div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-stone-500">Ledger lines (debits = credits)</div>
+            <table className="text-xs"><thead><tr className="text-left text-stone-500"><th className="pr-6">Account</th><th className="pr-4 text-right">Debit</th><th className="pr-4 text-right">Credit</th><th>Memo</th></tr></thead>
+              <tbody>{e.lines.map((l, i) => <tr key={i}><td className="pr-6">{l.account}</td><td className="pr-4 text-right tabular-nums">{Number(l.debit) ? money(l.debit) : ''}</td><td className="pr-4 text-right tabular-nums">{Number(l.credit) ? money(l.credit) : ''}</td><td className="text-stone-500">{l.memo}</td></tr>)}
+                {e.lines.length > 0 && <tr className="border-t font-semibold"><td>Total</td><td className="pr-4 text-right tabular-nums">{money(e.lines.reduce((s, l) => s + Number(l.debit), 0))}</td><td className="pr-4 text-right tabular-nums">{money(e.lines.reduce((s, l) => s + Number(l.credit), 0))}</td><td /></tr>}</tbody></table>
+          </div>
+          <div className="flex flex-col gap-2">{e.link && <Link to={e.link}><Button size="sm">Open {e.record} →</Button></Link>}
+            {e.related && <Link to={`/financials?tab=activity&q=${e.related}`}><Button size="sm" variant="secondary">Related {e.related}</Button></Link>}</div>
+        </div>
+      )}
+      columns={[
+        { label: 'When', sort: (e) => e.ts, render: (e) => <span className="whitespace-nowrap text-xs">{fmtDateTime(e.ts)}</span> },
+        { label: 'Action', sort: (e) => e.kind, render: (e) => <Badge color={KIND_COLOR[e.kind] || 'gray'}>{e.kind}</Badge> },
+        { label: 'Record', sort: (e) => e.record, render: (e) => <div><div className="font-medium">{e.record}</div>{e.related && <div className="text-[11px] text-stone-500">with {e.related}</div>}</div> },
+        ...(compact ? [] : [{ label: 'Customer / supplier', sort: (e) => e.party || '', render: (e) => (e.party ? <div className="text-xs">{e.party}<div className="text-stone-400">{e.party_type}{e.location ? ` · ${e.location}` : ''}</div></div> : '') }]),
+        { label: 'What changed', render: (e) => <div className="max-w-[440px] whitespace-normal text-xs">{explain(e)}
+            <div className="mt-1 flex flex-wrap gap-1">{impact(e).map(([l, v]) => <span key={l} className={cx('rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums', v >= 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-orange-50 text-orange-800')}>{l} {v >= 0 ? '▲' : '▼'} {money(Math.abs(v))}</span>)}</div></div> },
+      ]} />
+  )
+}
+
+function FinancialActivity({ r, params, go }) {
+  const locs = useLocations().data || []
+  const q = params.get('q') || '', account = params.get('account') || '', kind = params.get('kind') || '', loc = params.get('loc') || '', party = params.get('party') || ''
+  const [text, setText] = useState(q)
+  useEffect(() => { setText(q) }, [q])
+  const { data, isFetching } = useRpcQuery('financial_activity', { p_from: r.from, p_to: r.to, p_q: q || null, p_kind: kind || null, p_location: loc ? Number(loc) : null,
+    p_party: party || null, p_account: account || null, p_limit: 500, p_include_transfers: !account })
+  const pnl = useRpcQuery('pnl', { p_from: r.from, p_to: r.to }, { enabled: !!account }).data
+  const t = data?.totals
+  const pnlKey = Object.entries(PNL_ACCT).find(([, a]) => a === account)?.[0]
+  return (
+    <div className="space-y-4">
+      <Card>
+        <div className="grid gap-3 md:grid-cols-6">
+          <Field label="Search record ID, customer, supplier" className="md:col-span-2"><Input placeholder="e.g. POS-52714, PO-3198, RMA-1007, Emily" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && go({ q: text })} onBlur={() => text !== q && go({ q: text })} /></Field>
+          <Field label="Action"><Select value={kind} onChange={(e) => go({ kind: e.target.value })} placeholder="All actions" options={(t?.kinds || []).map((k) => ({ value: k, label: k }))} /></Field>
+          <Field label="Location"><Select value={loc} onChange={(e) => go({ loc: e.target.value })} placeholder="All locations" options={locs.map((l) => ({ value: l.id, label: l.name }))} /></Field>
+          <Field label="Customer / supplier"><Input value={party} placeholder="name" onChange={(e) => go({ party: e.target.value })} /></Field>
+          <Field label="Touches account"><Select value={account} onChange={(e) => go({ account: e.target.value })} placeholder="Any account" options={Object.keys(ACCT).map((a) => ({ value: a, label: a }))} /></Field>
+        </div>
+        {(q || kind || loc || party || account) && <button className="mt-2 text-xs text-brand-700 hover:underline" onClick={() => go({ q: null, kind: null, loc: null, party: null, account: null })}>Clear filters</button>}
+      </Card>
+      {account && t && (
+        <div className="rounded-xl border border-brand-200 bg-brand-50/50 p-3 text-sm">
+          <b>{account}</b>: net change <b className="tabular-nums">{money(t.account_change)}</b> across {t.events} posted events, {fmtDate(r.from)} – {fmtDate(r.to)}.
+          {pnlKey && pnl && <> Profit &amp; Loss shows <b className="tabular-nums">{money(pnl[pnlKey])}</b> — {Math.abs(Number(pnl[pnlKey]) - Number(t.account_change)) < 0.01 ? <span className="font-semibold text-emerald-700">✓ reconciles</span> : <span className="font-semibold text-red-700">differs (other filters applied)</span>}.</>}
+        </div>
+      )}
+      <Card padded={false} title={`${t?.events ?? '…'} posted events${isFetching ? ' (updating…)' : ''}`} subtitle="One row per posted business event, newest first. Click a row for the debit/credit lines and a link to the source record.">
+        <ActivityTable rows={data?.rows || []} />
+      </Card>
+      <Explain title="How to read Financial Activity">
+        <p>Each row groups the ledger lines that one action posted together — a POS sale, a purchase receipt, a supplier payment, a return… <b>▲/▼</b> show the direction each balance moved: Revenue, COGS, Inventory, Cash, Receivables (customers owe us) and Payables (we owe suppliers). Expand a row to see the exact accounts, debits and credits.</p>
+        <p>Operational steps such as <i>PO Sent</i> or <i>Sales Order Placed</i> don't appear here because they don't post to the ledger — they're commitments. Fulfilment, receipts, payments, returns, production and adjustments do. Transfers are listed with $0 change because stock only moves between locations.</p>
+      </Explain>
     </div>
   )
 }
@@ -329,7 +497,11 @@ const effect = (acct, debit, credit) => { const [side] = ACCT[acct] || ['D']; re
 export function DailyTransactions() {
   const [day, setDay] = useState(isoDate())
   const [focus, setFocus] = useState('')
-  const { data: rows = [], isLoading } = useQuery({ queryKey: ['gl_day', day], queryFn: () => sel(supabase.from('gl_entries').select('*').gte('ts', day).lt('ts', addDays(day, 1)).order('id').limit(5000)) })
+  // same local-day window and event grouping as Financial Activity and the P&L
+  const { data: rows = [], isLoading } = useQuery({ queryKey: ['gl_day', day], queryFn: async () => {
+    const r = await rpc('financial_activity', { p_from: day, p_to: day, p_limit: 2000 })
+    return r.rows.slice().reverse().flatMap((e) => e.lines.map((l) => ({ ...l, ts: e.ts, ref_type: e.ref_type, ref_id: e.k, memo: l.memo })))
+  } })
   // one transaction = all ledger lines for the same document (sale, receipt, return…) posted that day
   const txns = (() => {
     const m = new Map()

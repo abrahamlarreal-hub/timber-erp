@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
 import { Building2, Plus, Pencil, Phone, Mail, UserX, RotateCcw } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
 import { useAction, useSuppliers, useItems } from '../lib/hooks'
@@ -65,7 +66,7 @@ export default function Suppliers() {
               </div>
               <div className="flex justify-between text-xs text-stone-500"><span>{c.pos_received} POs received · {c.pos_open} open{c.pos_late_open ? ` (${c.pos_late_open} late)` : ''}</span><span>Spend {money(c.total_spend)}</span></div>
               <div className="flex items-center justify-between border-t border-black/5 pt-2 text-xs text-stone-500">
-                <button className="font-medium text-brand-700 hover:underline" onClick={() => setSkus(c)}>Supplies {items.filter((i) => i.supplier_id === c.supplier_id).length} SKUs →</button>
+                <span className="flex gap-3"><button className="font-medium text-brand-700 hover:underline" onClick={() => setDetail(c)}>Full scorecard & bills →</button><button className="font-medium text-brand-700 hover:underline" onClick={() => setSkus(c)}>Supplies {items.filter((i) => i.supplier_id === c.supplier_id).length} SKUs →</button></span>
                 {isManager && <button className="flex items-center gap-1 text-stone-500 hover:text-red-700" onClick={() => setDrop(c)}><UserX className="h-3.5 w-3.5" />Drop supplier</button>}
               </div>
             </div>
@@ -99,20 +100,51 @@ export default function Suppliers() {
 }
 
 function SupplierHistory({ s, onClose, onEdit }) {
-  const { data = [] } = useQuery({ enabled: !!s, queryKey: ['sup_pos', s?.supplier_id], queryFn: () => sel(supabase.from('purchase_orders').select('*, lines:po_lines(qty_ordered, qty_received, unit_cost)').eq('supplier_id', s.supplier_id).neq('status', 'Draft').order('order_date', { ascending: false })) })
+  const nav = useNavigate()
+  const { data = [] } = useQuery({ enabled: !!s, queryKey: ['sup_pos', s?.supplier_id], queryFn: () => sel(supabase.from('purchase_orders').select('*, lines:po_lines(qty_ordered, qty_received, unit_cost)').eq('supplier_id', s.supplier_id).neq('status', 'Draft').neq('status', 'Cancelled').order('order_date', { ascending: false })) })
+  const bills = useQuery({ enabled: !!s, queryKey: ['sup_bills', s?.supplier_id], queryFn: () => sel(supabase.from('v_payables').select('*').eq('supplier_id', s.supplier_id).order('due_date', { ascending: false })) }).data || []
   const full = useQuery({ enabled: !!s, queryKey: ['supplier', s?.supplier_id], queryFn: () => sel(supabase.from('suppliers').select('*').eq('id', s.supplier_id).single()) }).data
   if (!s) return null
+  const rec = data.filter((p) => p.first_receipt_date)
+  const onTime = rec.filter((p) => p.first_receipt_date <= p.expected_date)
+  const done = data.filter((p) => ['Received', 'Closed'].includes(p.status))
+  const ord = done.reduce((a, p) => a + p.lines.reduce((x, l) => x + Number(l.qty_ordered), 0), 0)
+  const got = done.reduce((a, p) => a + p.lines.reduce((x, l) => x + Number(l.qty_received), 0), 0)
+  const open = bills.filter((b) => Number(b.balance) > 0.005)
+  const owed = open.reduce((a, b) => a + Number(b.balance), 0)
+  const overdue = open.filter((b) => b.pay_status === 'Overdue')
+  const next = open.map((b) => b.due_date).sort()[0]
+  const Metric = ({ label, value, how, tone }) => (
+    <div className="rounded-lg border border-stone-200 bg-white p-3"><div className="text-[11px] uppercase tracking-wide text-stone-500">{label}</div>
+      <div className={cx('text-xl font-bold', tone)}>{value}</div><div className="text-[11px] text-stone-500">{how}</div></div>)
   return (
-    <Modal open onClose={onClose} title={s.name} size="xl" footer={<Button variant="secondary" onClick={() => onEdit(full)}><Pencil className="h-4 w-4" />Edit supplier</Button>}>
-      {full && <div className="mb-4 flex flex-wrap gap-4 text-sm text-stone-600"><span>{full.contact_name}</span><span className="flex items-center gap-1"><Mail className="h-3.5 w-3.5" />{full.email}</span><span className="flex items-center gap-1"><Phone className="h-3.5 w-3.5" />{full.phone}</span><span>{full.address}</span></div>}
-      <Table rows={data} maxHeight={420} dense columns={[
+    <Modal open onClose={onClose} title={<span className="flex items-center gap-2">{s.name} <StatusBadge status={s.rating} /> <span className="text-sm font-normal text-stone-500">score {s.score ?? '—'}</span></span>} size="xl" footer={<Button variant="secondary" onClick={() => onEdit(full)}><Pencil className="h-4 w-4" />Edit supplier</Button>}>
+      {full && <div className="mb-4 flex flex-wrap gap-x-5 gap-y-1 text-sm text-stone-600"><span className="font-medium text-stone-800">{full.contact_name}</span><span className="flex items-center gap-1"><Mail className="h-3.5 w-3.5" />{full.email}</span><span className="flex items-center gap-1"><Phone className="h-3.5 w-3.5" />{full.phone}</span><span>{full.address}</span></div>}
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        <Metric label="Quoted lead time" value={`${s.quoted_lead_days} days`} how={`Payment terms Net ${s.payment_terms_days}`} />
+        <Metric label="On-time delivery" value={pct(rec.length ? onTime.length / rec.length * 100 : null, 0)} how={`${onTime.length} of ${rec.length} received POs arrived by the expected date`} tone={rec.length && onTime.length / rec.length < 0.75 ? 'text-red-700' : ''} />
+        <Metric label="Actual vs quoted lead time" value={`${num(s.avg_actual_lead, 1)} vs ${s.quoted_lead_days} d`} how={`average order → first receipt over ${rec.length} POs`} tone={Number(s.avg_actual_lead) > s.quoted_lead_days ? 'text-red-700' : 'text-emerald-700'} />
+        <Metric label="Fill rate" value={pct(ord ? got / ord * 100 : null, 1)} how={`${qty(got)} received ÷ ${qty(ord)} ordered on ${done.length} completed POs`} />
+        <Metric label="Outstanding balance" value={money(owed)} how={`${open.length} unpaid bill${open.length === 1 ? '' : 's'}${overdue.length ? ` · ${overdue.length} overdue` : ''}`} tone={overdue.length ? 'text-red-700' : ''} />
+        <Metric label="Next payment due" value={fmtDate(next)} how="receipt date + payment terms" />
+        <Metric label="Total spend" value={money(s.total_spend)} how="value of goods received" />
+        <Metric label="Overall rating" value={`${s.rating} · ${s.score ?? '—'}`} how="40% on-time + 30% fill + 30% lead-time accuracy" tone={s.rating === 'Keep' ? 'text-emerald-700' : s.rating === 'Watch' ? 'text-amber-700' : 'text-red-700'} />
+      </div>
+      <div className="mt-4 text-xs font-semibold uppercase tracking-wide text-stone-500">Purchase orders used ({data.length}) — click to open</div>
+      <Table rows={data} maxHeight={300} dense onRowClick={(p) => { onClose(); nav(`/purchasing/${p.id}`) }} columns={[
         { label: 'PO', key: 'number' }, { label: 'Status', render: (p) => <StatusBadge status={p.status} /> },
         { label: 'Ordered', render: (p) => fmtDate(p.order_date) }, { label: 'Expected', render: (p) => fmtDate(p.expected_date) },
         { label: 'Received', render: (p) => fmtDate(p.first_receipt_date) },
         { label: 'Actual lead', num: true, render: (p) => (p.first_receipt_date ? `${daysBetween(p.order_date, p.first_receipt_date)}d` : '') },
         { label: 'vs expected', render: (p) => { if (!p.first_receipt_date) return ''; const d = daysBetween(p.expected_date, p.first_receipt_date); return d > 0 ? <Badge color="red">+{d}d late</Badge> : <Badge color="green">on time</Badge> } },
-        { label: 'Fill', num: true, render: (p) => pct(p.lines.reduce((a, l) => a + Number(l.qty_received), 0) / p.lines.reduce((a, l) => a + Number(l.qty_ordered), 0) * 100, 0) },
+        { label: 'Received / ordered', num: true, render: (p) => `${qty(p.lines.reduce((a, l) => a + Number(l.qty_received), 0))} / ${qty(p.lines.reduce((a, l) => a + Number(l.qty_ordered), 0))}` },
         { label: 'Value', num: true, render: (p) => money(p.lines.reduce((a, l) => a + l.qty_ordered * l.unit_cost, 0)) },
+      ]} />
+      <div className="mt-4 text-xs font-semibold uppercase tracking-wide text-stone-500">Bills (payables) used ({bills.length})</div>
+      <Table rows={bills} rowKey="po_id" maxHeight={240} dense onRowClick={(b) => { onClose(); nav(`/purchasing/${b.po_id}`) }} columns={[
+        { label: 'Bill for', key: 'number' }, { label: 'Invoiced', render: (b) => fmtDate(b.invoice_date) }, { label: 'Due', render: (b) => fmtDate(b.due_date) },
+        { label: 'Amount', num: true, render: (b) => money(b.amount) }, { label: 'Paid', num: true, render: (b) => money(b.paid) },
+        { label: 'Balance', num: true, render: (b) => <b>{money(b.balance)}</b> }, { label: 'Status', render: (b) => <StatusBadge status={b.pay_status} /> },
       ]} />
     </Modal>
   )

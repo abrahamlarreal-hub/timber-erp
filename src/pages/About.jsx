@@ -33,11 +33,12 @@ export default function About() {
             <li><b>Cash-flow forecast</b> ties it together: open invoices (sales), supplier bills and open POs (purchasing), payroll and rent (finance) project the bank balance 8 weeks out.</li>
           </ol>
         </Card>
-        <Card title="Ask Timber assistant (two modes)" className="lg:col-span-2">
+        <Card title="AI assistants — what is active (see AI Assistants page)" className="lg:col-span-2">
           <div className="grid gap-4 text-sm text-stone-700 md:grid-cols-2">
-            <Row icon={Sparkles} title="Quick answers — rule-based, free">Nine preset manager questions (what to reorder, MRP buys/builds, late POs, backorders, supplier risk, sales vs last month, cash outlook, production quality). Each answer is computed instantly from the database with fixed rules — no AI involved — and reorder/MRP answers can be turned into orders with one approval.</Row>
-            <Row icon={Bot} title="Ask AI — Claude Opus 5.5 (Anthropic API) · built, currently switched off">Free-form questions (hidden until an API key is added — we use JARVIS as our AI agent instead). A Supabase Edge Function (<code>ask-timber</code>) holds the API key and gives Claude 12 read-only tools (overview, inventory policy, stock by location, MRP, supplier scorecard, open POs/SOs, P&amp;L + turnover, cash forecast, sales report, demand history, production) plus <code>propose_orders</code>. Tools run with the signed-in employee's permissions; proposals are only created when a person clicks Approve. Customers can't use it.</Row>
+            <Row icon={Sparkles} title="Timbrina Carpenter (Ask Timbrina button) — ACTIVE, rule-based, free">Nine preset manager questions (what to reorder, MRP buys/builds, late POs, backorders, supplier risk, sales vs last month, cash outlook, production quality). Each answer is computed instantly from the database with fixed rules — no AI involved — and reorder/MRP answers can be turned into orders with one approval.</Row>
+            <Row icon={Bot} title="Timbrina AI mode — Claude Opus 5.5 (Anthropic API) · built, SWITCHED OFF">Free-form questions (hidden until an API key is added — we use JARVIS as our AI agent instead). A Supabase Edge Function (<code>ask-timber</code>) holds the API key and gives Claude 12 read-only tools (overview, inventory policy, stock by location, MRP, supplier scorecard, open POs/SOs, P&amp;L + turnover, cash forecast, sales report, demand history, production) plus <code>propose_orders</code>. Tools run with the signed-in employee's permissions; proposals are only created when a person clicks Approve. Customers can't use it.</Row>
           </div>
+          <p className="mt-3 text-sm text-stone-700"><b>JARVIS — ACTIVE, external:</b> the team's Python voice agent runs on a laptop and uses this ERP through a normal staff login (Supabase Auth + the same database functions people use). It is not part of this website's code.</p>
           <div className="mt-4 rounded-lg bg-stone-50 p-3 text-xs text-stone-600">
             <b>Turn on AI mode:</b> (1) console.anthropic.com → Billing → add credits (≈5–10¢ per question) and set a monthly limit → API keys → create key.
             (2) Supabase → Edge Functions → Deploy a new function → name <code>ask-timber</code> → paste <code>supabase/functions/ask-timber/index.ts</code> → turn off "Verify JWT" (the function checks the employee itself) → Deploy.
@@ -51,6 +52,8 @@ export default function About() {
             <li>Hand-checked EOQ, ROP and safety stock for several items against the formulas shown on the Replenishment page.</li>
             <li>Ran test scenarios: sale → return → exchange; PO partial receipt → close short (fill rate drops); production with scrap (scrap expense appears in P&amp;L); MRP after adding a large sales order.</li>
             <li>Two browsers logged in as different users to confirm realtime updates.</li>
+            <li>Financial Activity totals for an account reconcile to the Profit &amp; Loss for the same dates (shown with a ✓ when you drill into a P&amp;L line).</li>
+            <li>Return and exchange previews use the same database calculation as the posting, so preview, posted amounts and receipt agree to the cent.</li>
           </ul>
         </Card>
         <Card title="Starting data">

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Printer, Mail, MessageSquare } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
@@ -83,7 +84,7 @@ function SendReceipt({ o }) {
   )
 }
 
-export function ReceiptModal({ id, onClose }) {
+export function ReceiptModal({ id, onClose, confirm }) {
   const { data: o, isLoading } = useOrder(id)
   const print = () => {
     const w = window.open('', 'receipt', 'width=420,height=700')
@@ -92,7 +93,14 @@ export function ReceiptModal({ id, onClose }) {
   }
   return (
     <Modal open={!!id} onClose={onClose} title="Receipt" footer={<><Button variant="secondary" onClick={onClose}>Close</Button><Button onClick={print} disabled={!o}><Printer className="h-4 w-4" />Print</Button></>}>
-      {isLoading || !o ? <Spinner /> : <><ReceiptBody o={o} /><SendReceipt o={o} /></>}
+      {isLoading || !o ? <Spinner /> : <>
+        {confirm && <div className="no-print mb-3 rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs">
+          <div className="text-sm font-semibold">✅ Sale {o.number} posted</div>
+          <div className="mt-1">Inventory at {o.location?.name}: {o.lines.map((l) => <span key={l.id}>{l.item.name} −{qty(l.qty)} <Link className="text-brand-700 underline" to={`/inventory?item=${l.item_id}`} onClick={onClose}>movement</Link>; </span>)}</div>
+          <div className="mt-0.5">Revenue {money(Number(o.subtotal) - Number(o.discount))} · sales tax {money(o.tax)} · {Number(o.store_credit_applied) > 0 ? `store credit ${money(o.store_credit_applied)} + ` : ''}{o.payment_method} {money(o.total - Number(o.store_credit_applied || 0))} · COGS at weighted-average cost</div>
+          <Link className="mt-1 inline-block font-medium text-brand-700 hover:underline" to={`/financials?tab=activity&q=${o.number}`} onClick={onClose}>Verify in Financial Activity →</Link>
+        </div>}
+        <ReceiptBody o={o} /><SendReceipt o={o} /></>}
     </Modal>
   )
 }

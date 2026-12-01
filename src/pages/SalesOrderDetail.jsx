@@ -6,7 +6,8 @@ import { supabase, sel, rpc } from '../lib/supabase'
 import { useInventory, useAction } from '../lib/hooks'
 import { money, fmtDate, fmtDateTime, qty, pct } from '../lib/format'
 import { PICKUP_SLOTS, fmtTime } from '../lib/pickup'
-import { Button, Card, PageHeader, Table, StatusBadge, Spinner, Badge, Select } from '../components/ui.jsx'
+import { Button, Card, PageHeader, Table, StatusBadge, Spinner, Badge, Select, Timeline } from '../components/ui.jsx'
+import { Link } from 'react-router-dom'
 import { useOrder, ReceiptModal } from '../components/Receipt.jsx'
 import PickupCheckout from '../components/PickupCheckout.jsx'
 
@@ -47,6 +48,17 @@ export default function SalesOrderDetail() {
           {['Fulfilled', 'Closed'].includes(o.status) && <Button variant="secondary" onClick={() => nav(`/returns?order=${o.id}`)}><Undo2 className="h-4 w-4" />Return / exchange</Button>}
           {['Fulfilled', 'Closed'].includes(o.status) && <Button variant="secondary" onClick={() => setReceipt(o.id)}><ReceiptIcon className="h-4 w-4" />Receipt</Button>}
         </>} />
+      <Card className="mb-4" title="Order lifecycle">
+        <Timeline steps={o.status === 'Cancelled' ? [
+          { label: 'Sales Order Placed', date: fmtDate(o.order_date), done: true, posting: Number(o.prepaid_amount) > 0 ? 'Cash ▲ · Customer deposit ▲ (prepaid)' : null },
+          { label: 'Cancelled', date: fmtDateTime(o.closed_at), done: true, posting: Number(o.prepaid_amount) > 0 ? 'Prepayment refunded' : 'Nothing was posted' },
+        ] : [
+          { label: o.source === 'POS' ? 'POS sale started' : 'Sales Order Placed', date: fmtDate(o.order_date), done: true, posting: Number(o.prepaid_amount) > 0 ? `Cash ▲ ${money(o.prepaid_amount)} · Customer deposit ▲ (prepaid)` : null },
+          { label: isPickup ? 'Picked up (Fulfilled)' : 'Fulfilled', date: o.fulfilled_at ? fmtDateTime(o.fulfilled_at) : null, done: !!o.fulfilled_at, current: o.status === 'Placed', posting: o.fulfilled_at ? `Revenue ▲ ${money(Number(o.subtotal) - Number(o.discount))} · Tax ▲ ${money(o.tax)} · COGS ▲ · Inventory ▼` : null },
+          { label: 'Paid & Closed', date: o.closed_at ? fmtDateTime(o.closed_at) : null, done: o.status === 'Closed', current: o.status === 'Fulfilled', posting: o.status === 'Closed' ? (o.source === 'POS' ? `Cash ▲ ${money(o.total)} at the register` : `Cash ▲ · Receivables ▼ ${money(o.total)}`) : o.status === 'Fulfilled' ? `Receivables: customer owes ${money(o.total)}` : null },
+        ]} />
+        <div className="mt-2 text-right text-xs"><Link className="font-medium text-brand-700 hover:underline" to={`/financials?tab=activity&q=${o.number}`}>See financial postings for {o.number} →</Link></div>
+      </Card>
       {o.status === 'Placed' && shortLines.length > 0 && (
         <div className="mb-4 flex gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
           <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
