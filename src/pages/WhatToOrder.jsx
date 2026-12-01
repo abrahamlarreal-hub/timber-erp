@@ -43,7 +43,7 @@ export default function WhatToOrder() {
       const soon = soonDate && Number(p.avg_daily) > 0 && onOrder === 0
       if (!(p.needs_reorder || backordered || soon)) return
       const q = Number(p.suggested_qty) > 0 ? Number(p.suggested_qty) : Math.max(Number(p.eoq) || 0, 1)
-      add(p.item_id, { qty: q, order_by: p.order_by_date })
+      add(p.item_id, { qty: q, order_by: p.order_by_date, basis: Number(p.suggested_qty) > 0 ? (q === Math.ceil(Number(p.eoq)) ? 'EOQ' : q === Number(p.min_order_qty) ? 'Minimum order' : 'Back above reorder point') : 'EOQ' })
       byItem[p.item_id].reasons.push(Number(p.backordered_qty) > 0 ? `${qty(p.backordered_qty)} backordered for customers` : p.needs_reorder ? 'Below reorder point' : 'Will hit reorder point this week')
     })
     ;(mrp?.orders || []).filter((o) => Number(o.qty) > 0).forEach((o) => {
@@ -79,7 +79,8 @@ export default function WhatToOrder() {
   const spend = rows.filter((r) => pick[r.item_id] && !r.p.is_made).reduce((s, r) => s + r.cost, 0)
   return (
     <>
-      <PageHeader icon={ShoppingBag} title="What to Order" subtitle="Everything we need to buy or build — from reorder points (stock running low) and MRP (parts for confirmed customer orders) — in one list, most urgent first." />
+      <PageHeader icon={ShoppingBag} title="What to Order" subtitle="Everything we need to buy or build — from reorder points (stock running low) and MRP (parts for confirmed customer orders) — in one list, most urgent first."
+        actions={<span className="flex items-center gap-1.5 text-xs text-emerald-700"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />Live — recalculates as items sell and arrive · quantities use the EOQ from Replenishment</span>} />
       <div className="mb-5 grid gap-3 sm:grid-cols-4">
         {['now', 'week', 'soon'].map((l) => { const L = LEVEL[l]; return (
           <div key={l} className={cx('rounded-xl border p-4', L.tile)}>
@@ -117,6 +118,7 @@ export default function WhatToOrder() {
                     </div>
                     <div className="text-right">
                       <div className="text-lg font-bold tabular-nums">{qty(r.qty)} <span className="text-xs font-normal text-stone-500">{r.p.uom}</span></div>
+                      <div className="text-[10px] text-stone-500">{r.mrpQty && Math.ceil(r.mrpQty) >= r.qty ? 'MRP shortage' : r.basis || 'EOQ'} · EOQ {qty(r.p.eoq)}</div>
                       <div className="text-xs text-stone-500">{money(r.cost)}</div>
                     </div>
                   </label>) })}

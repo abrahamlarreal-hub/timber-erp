@@ -1,12 +1,12 @@
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, PackageCheck, CheckCircle2, XCircle, Receipt as ReceiptIcon, Undo2, Split } from 'lucide-react'
-import { useState } from 'react'
+import { ShoppingBag, ArrowLeft, PackageCheck, CheckCircle2, XCircle, Receipt as ReceiptIcon, Undo2, Split } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { supabase, sel, rpc } from '../lib/supabase'
-import { useInventory, useAction } from '../lib/hooks'
-import { money, fmtDate, fmtDateTime, qty, pct } from '../lib/format'
+import { useInventory, useAction, useItems, usePolicy, useLocations } from '../lib/hooks'
+import { money, fmtDate, fmtDateTime, qty, pct, addDays, isoDate } from '../lib/format'
 import { PICKUP_SLOTS, fmtTime } from '../lib/pickup'
-import { Button, Card, PageHeader, Table, StatusBadge, Spinner, Badge, Select, Timeline } from '../components/ui.jsx'
+import { Button, Card, PageHeader, Table, StatusBadge, Spinner, Badge, Select, Timeline, Modal, Input } from '../components/ui.jsx'
 import { Link } from 'react-router-dom'
 import { useOrder, ReceiptModal } from '../components/Receipt.jsx'
 import PickupCheckout from '../components/PickupCheckout.jsx'
@@ -18,6 +18,7 @@ export default function SalesOrderDetail() {
   const inv = useInventory().data || []
   const [receipt, setReceipt] = useState(null)
   const [checkout, setCheckout] = useState(false)
+  const [orderMissing, setOrderMissing] = useState(false)
   const returns = useQuery({ enabled: !!o, queryKey: ['returns_for', id], queryFn: () => sel(supabase.from('returns').select('*, lines:return_lines(*, item:items(name))').eq('sales_order_id', id)) })
   const shortLines = (o?.status === 'Placed' ? o.lines : []).filter((l) => Number(inv.find((r) => r.item_id === l.item_id && r.location_id === o.location_id)?.qty || 0) < Number(l.qty))
   const etas = useQuery({
@@ -42,6 +43,7 @@ export default function SalesOrderDetail() {
         actions={<>
           {o.status === 'Placed' && isPickup && <Button variant="success" disabled={shortLines.length > 0} title={shortLines.length ? 'Not enough stock to hand this order over yet' : ''} onClick={() => setCheckout(true)}><PackageCheck className="h-4 w-4" />{shortLines.length ? 'Not ready — waiting on stock' : 'Customer is here — check out pickup'}</Button>}
           {o.status === 'Placed' && shortLines.length === 0 && <Button variant={(o.source === 'WEB' || o.payment_method === 'Pay at pickup' || Number(o.prepaid_amount) > 0) ? 'secondary' : 'success'} loading={fulfill.isPending} onClick={() => fulfill.mutate()}><PackageCheck className="h-4 w-4" />Fulfill (ship / pick up)</Button>}
+          {o.status === 'Placed' && shortLines.length > 0 && <Button variant="primary" onClick={() => setOrderMissing(true)}><ShoppingBag className="h-4 w-4" />Order the missing items</Button>}
           {o.status === 'Placed' && shortLines.length > 0 && !isPickup && <Button variant="secondary" loading={shipPartial.isPending} onClick={() => confirm('Split this order? What is in stock ships on a new order now; this order keeps the missing items as a backorder and cannot be completed until they arrive.') && shipPartial.mutate()}><Split className="h-4 w-4" />Split: ship what's in stock</Button>}
           {o.status === 'Fulfilled' && <Button variant="success" loading={close.isPending} onClick={() => close.mutate()}><CheckCircle2 className="h-4 w-4" />Record payment & close</Button>}
           {o.status === 'Placed' && <Button variant="secondary" loading={cancel.isPending} onClick={() => confirm('Cancel this order?') && cancel.mutate()}><XCircle className="h-4 w-4" />Cancel</Button>}
@@ -118,7 +120,50 @@ export default function SalesOrderDetail() {
         </Card>
       )}
       <ReceiptModal id={receipt} onClose={() => setReceipt(null)} />
+      {orderMissing && <OrderMissing o={o} lines={shortLines} inv={inv} onClose={() => setOrderMissing(false)} />}
       {checkout && <PickupCheckout orderId={o.id} onClose={() => setCheckout(false)} />}
     </>
+  )
+}
+
+// Backordered lines on this order → purchase orders (bought items) or production orders (made items), in one click
+function OrderMissing({ o, lines, inv, onClose }) {
+  const items = useItems().data || []
+  const policy = usePolicy().data || []
+  const locs = useLocations().data || []
+  const nav = useNavigate()
+  const stockAt = (id, loc) => Number(inv.find((r) => r.item_id === id && r.location_id === loc)?.qty || 0)
+  const rows = lines.map((l) => {
+    const it = items.find((i) => i.id === l.item_id) || {}; const p = policy.find((x) => x.item_id === l.item_id) || {}
+    const need = Number(l.qty) - stockAt(l.item_id, o.location_id)
+    const elsewhere = locs.filter((x) => x.id !== o.location_id && x.kind !== 'quarantine').map((x) => [x, stockAt(l.item_id, x.id)]).filter(([, q]) => q > 0)
+    const onOrder = Number(p.on_order || 0)
+    const suggest = Math.max(0, need - onOrder) > 0 ? Math.max(Math.ceil(need - onOrder), Number(it.min_order_qty || 1)) : 0
+    return { l, it, p, need, elsewhere, onOrder, suggest }
+  })
+  const [qtys, setQtys] = useState({})
+  const ready = items.length > 0 && policy.length > 0
+  useEffect(() => { if (ready) setQtys(Object.fromEntries(rows.map((r) => [r.l.item_id, r.suggest]))) }, [ready]) // eslint-disable-line
+  const go = useAction(() => rpc('create_suggested_orders', { p_source: `Backorder ${o.number}`,
+    p_lines: rows.filter((r) => Number(qtys[r.l.item_id]) > 0).map((r) => ({ item_id: r.l.item_id, qty: Number(qtys[r.l.item_id]), need_date: o.due_date })) }),
+  { success: (r) => `Created ${[...(r.purchase_orders || []), ...(r.production_orders || [])].join(', ')} for ${o.number}`, onSuccess: onClose })
+  return (
+    <Modal open onClose={onClose} title={`Order the missing items for ${o.number}`} size="xl"
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!rows.some((r) => Number(qtys[r.l.item_id]) > 0)} loading={go.isPending} onClick={() => go.mutate()}><ShoppingBag className="h-4 w-4" />Create orders</Button></>}>
+      <table className="w-full text-sm">
+        <thead><tr className="text-left text-xs uppercase text-stone-500"><th className="py-1">Item</th><th className="text-right">Short here</th><th className="text-right">Already on order</th><th>Order from</th><th className="text-right">Qty to order</th></tr></thead>
+        <tbody className="divide-y divide-stone-100">{rows.map((r) => (
+          <tr key={r.l.item_id}>
+            <td className="py-2"><div className="font-medium">{r.it.name}</div>
+              {r.elsewhere.length > 0 && <div className="text-[11px] text-amber-700">In stock elsewhere: {r.elsewhere.map(([x, q]) => `${qty(q)} at ${x.name}`).join(', ')} — a transfer (Inventory → Transfer) may be faster</div>}</td>
+            <td className="text-right font-semibold text-red-700">{qty(r.need)} {r.it.uom}</td>
+            <td className="text-right">{r.onOrder > 0 ? <span>{qty(r.onOrder)} <span className="block text-[11px] text-stone-500">arriving {fmtDate(r.p.next_expected)}</span></span> : '—'}</td>
+            <td className="text-xs">{r.p.is_made ? 'Build — production order (Orem Workshop)' : `${r.it.supplier?.name || 'supplier'} · ${r.it.lead_time_days}d → arrives ~${fmtDate(addDays(isoDate(), Number(r.it.lead_time_days || 0)))}`}</td>
+            <td className="text-right"><Input type="number" min="0" className="ml-auto w-24 py-1 text-right" value={qtys[r.l.item_id] ?? ''} onChange={(e) => setQtys({ ...qtys, [r.l.item_id]: e.target.value })} /></td>
+          </tr>))}</tbody>
+      </table>
+      {ready && rows.every((r) => r.suggest === 0) && <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">Everything missing is already on order (see “Already on order”), so nothing new is needed. You can still enter a quantity to order extra.</div>}
+      <p className="mt-3 text-xs text-stone-500">Suggested quantity = what's short at {o.location?.name} − what's already on order (rounded up to the supplier's minimum order). Orders are tagged “Backorder {o.number}” and dated for the order's due date ({fmtDate(o.due_date)}). Bought items become a sent PO; made items become a planned production order. Once the stock arrives, this order can be fulfilled.</p>
+    </Modal>
   )
 }
