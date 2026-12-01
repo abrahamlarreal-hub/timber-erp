@@ -80,6 +80,7 @@ export default function Inventory() {
       <ItemDrawer id={openItem} initialTab={drawerTab} onClose={() => { setOpenItem(null); setDrawerTab('stock'); if (params.get('item')) setParams({}) }} onAction={(type, item) => { setOpenItem(null); setAction({ type, item }) }} />
       <InvActionModal action={action} onClose={() => setAction(null)} onDone={(itemId) => { setDrawerTab('ledger'); setOpenItem(itemId) }} />
       <BackorderList open={showBo} onClose={() => setShowBo(false)} />
+      <RecentPurchases onOpen={(id) => { setDrawerTab('ledger'); setOpenItem(id) }} />
     </>
   )
 }
@@ -224,5 +225,50 @@ function BackorderList({ open, onClose }) {
       )}
       <p className="mt-3 text-xs text-stone-500">An order line is backordered when its due date has arrived and there isn't enough stock to fill it (orders due first get stock first). The estimated date comes from open purchase / production orders, or the supplier's lead time if nothing is on order. Click a row to open the order.</p>
     </Modal>
+  )
+}
+
+// Live strip: the last 3 purchases — customers buying from us (sales) or us buying from suppliers (PO receipts) —
+// and what each did to that item's stock. Refreshes automatically via realtime when inventory changes.
+function RecentPurchases({ onOpen }) {
+  const { data = [] } = useQuery({ queryKey: ['recent_purchases'], queryFn: async () => {
+    const rows = await sel(supabase.from('inv_txns').select('id, ts, qty, unit_cost, txn_type, note, user_name, item_id, location_id, item:items(name, sku, uom), location:locations(name)')
+      .in('txn_type', ['sale', 'receipt']).order('id', { ascending: false }).limit(3))
+    // stock at that location right after each transaction = running total of the item's movements there
+    return Promise.all(rows.map(async (t) => {
+      const mv = await sel(supabase.from('inv_txns').select('qty').eq('item_id', t.item_id).eq('location_id', t.location_id).lte('id', t.id))
+      const after = mv.reduce((x, m) => x + Number(m.qty), 0)
+      return { ...t, after, before: after - Number(t.qty) }
+    }))
+  } })
+  return (
+    <div className="mt-5 rounded-xl border border-brand-200 bg-brand-50/50 p-4">
+      <div className="mb-2 flex items-center justify-between">
+        <div className="text-sm font-semibold">Latest purchases and their effect on stock</div>
+        <span className="flex items-center gap-1.5 text-[11px] text-emerald-700"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />Live — updates as sales and receipts post</span>
+      </div>
+      {data.length === 0 ? <p className="text-xs text-stone-500">No purchases yet.</p> : (
+        <div className="grid gap-3 md:grid-cols-3">
+          {data.map((t) => {
+            const sale = t.txn_type === 'sale'
+            return (
+              <button key={t.id} onClick={() => onOpen(t.item_id)} className="rounded-lg border border-stone-200 bg-white p-3 text-left text-sm hover:border-brand-300">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge color={sale ? 'blue' : 'green'}>{sale ? 'Customer bought' : 'We bought (PO receipt)'}</Badge>
+                  <span className="text-[11px] text-stone-500">{fmtDateTime(t.ts)}</span>
+                </div>
+                <div className="mt-1.5 font-medium">{t.item.name}</div>
+                <div className="text-xs text-stone-500">{t.note || ''} · {t.location.name}</div>
+                <div className="mt-2 flex items-baseline justify-between">
+                  <span className={cx('text-lg font-bold tabular-nums', sale ? 'text-orange-700' : 'text-emerald-700')}>{sale ? '−' : '+'}{qty(Math.abs(t.qty))} {t.item.uom}</span>
+                  <span className="text-xs tabular-nums text-stone-600">stock {qty(t.before)} → <b>{qty(t.after)}</b></span>
+                </div>
+                <div className="text-[11px] text-stone-500">Inventory value {sale ? '−' : '+'}{money(Math.abs(t.qty) * Number(t.unit_cost))} at {money(t.unit_cost)}/{t.item.uom}</div>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
   )
 }
