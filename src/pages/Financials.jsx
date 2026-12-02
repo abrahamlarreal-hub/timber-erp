@@ -175,8 +175,10 @@ function explain(e) {
     default: return e.memo
   }
 }
-function ActivityTable({ rows, compact }) {
+function ActivityTable({ rows: raw, compact }) {
   const [open, setOpen] = useState(null)
+  // events posted in the same second (e.g. a one-step build) can share a key — make every row's key unique
+  const rows = raw.map((e, i) => ({ ...e, k: `${e.k}#${i}` }))
   return (
     <Table rows={rows} rowKey="k" dense={compact} maxHeight={compact ? undefined : '68vh'} empty="No posted transactions match."
       expanded={open} onRowClick={(e) => setOpen(open === e.k ? null : e.k)}
