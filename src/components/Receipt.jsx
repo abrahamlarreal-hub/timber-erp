@@ -42,7 +42,7 @@ export function ReceiptBody({ o }) {
       <div className="my-2 border-t border-dashed border-stone-400" />
       <div className="flex justify-between"><span>Subtotal</span><span>{money(o.subtotal)}</span></div>
       {Number(o.discount) > 0 && <div className="flex justify-between"><span>Discounts</span><span>−{money(o.discount)}</span></div>}
-      <div className="flex justify-between"><span>Sales tax</span><span>{money(o.tax)}</span></div>
+      <div className="flex justify-between"><span>{o.tax_exempt ? `Sales tax — EXEMPT${o.customer?.tax_exempt_id ? ` (${o.customer.tax_exempt_id})` : ''}` : 'Sales tax'}</span><span>{money(o.tax)}</span></div>
       <div className="flex justify-between text-sm font-bold"><span>TOTAL</span><span>{money(o.total)}</span></div>
       {Number(o.store_credit_applied) > 0 && <div className="flex justify-between"><span>Store credit</span><span>−{money(o.store_credit_applied)}</span></div>}
       <div className="flex justify-between"><span>Paid ({o.payment_method || '—'})</span><span>{money(o.total - Number(o.store_credit_applied || 0))}</span></div>

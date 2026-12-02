@@ -41,7 +41,8 @@ function Shop({ onOrdered }) {
   const { data: catalog, isLoading } = useQuery({ queryKey: ['catalog'], queryFn: () => rpc('customer_catalog') })
   const locs = (useLocations().data || []).filter((l) => l.pickup)
   const settingsMap = useSettings().data?.map
-  const tax = Number(settingsMap?.tax_rate || 0.0725)
+  const me = useQuery({ queryKey: ['my_customer'], queryFn: () => sel(supabase.from('customers').select('tax_exempt').limit(1).maybeSingle()) }).data
+  const tax = me?.tax_exempt ? 0 : Number(settingsMap?.tax_rate || 0.0725)
   const subPct = Number(settingsMap?.subscription_discount_pct || 0)
   const [cart, setCart] = useState({})
   const [q, setQ] = useState('')
@@ -135,7 +136,7 @@ function Shop({ onOrdered }) {
             <div className="border-t pt-2 text-sm"><div className="flex justify-between"><span>Subtotal</span><span>{money(sub)}</span></div>
               {subOff > 0 && <div className="flex justify-between text-emerald-700"><span>Subscriber discount ({subPct}%)</span><span>−{money(subOff)}</span></div>}
               {promo && <div className="flex justify-between text-emerald-700"><span>Promo {promo.code.toUpperCase()} ({promo.label.split('—').pop().trim()})</span><span>−{money(promoOff)}</span></div>}
-              <div className="flex justify-between text-stone-500"><span>Est. tax</span><span>{money(net * tax)}</span></div><div className="flex justify-between font-semibold"><span>Total {pickup.payNow ? '(paid now)' : '(pay at pickup)'}</span><span>{money(grand)}</span></div></div>
+              <div className="flex justify-between text-stone-500"><span>{me?.tax_exempt ? 'Tax — exempt' : 'Est. tax'}</span><span>{money(net * tax)}</span></div><div className="flex justify-between font-semibold"><span>Total {pickup.payNow ? '(paid now)' : '(pay at pickup)'}</span><span>{money(grand)}</span></div></div>
           </div>
         )}
         <div className="mt-4 space-y-3">

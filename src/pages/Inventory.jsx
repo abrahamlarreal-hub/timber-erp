@@ -19,6 +19,8 @@ export default function Inventory() {
   const [cat, setCat] = useState('')
   const [filter, setFilter] = useState('all')
   const [showBo, setShowBo] = useState(false)
+  const boLines = useQuery({ queryKey: ['backorders'], queryFn: () => rpc('backorder_list').then((rs) => rs.map((r, i) => ({ ...r, _k: i }))) }).data || []
+  const boShort = boLines.reduce((m, b) => { m[b.item_id] = (m[b.item_id] || 0) + Number(b.short); return m }, {})
   const [drawerTab, setDrawerTab] = useState(params.get('item') ? 'ledger' : 'stock')
   const [openItem, setOpenItem] = useState(params.get('item') ? Number(params.get('item')) : null)
   const [scanAction, setScanAction] = useState('adjust')
@@ -33,8 +35,8 @@ export default function Inventory() {
     r.value = r.total * Number(i.avg_cost)
     return r
   }).filter((r) => (!q || (r.name + r.sku + r.barcode).toLowerCase().includes(q.toLowerCase())) && (!cat || r.category === cat)
-    && (filter === 'all' || (filter === 'low' && r.p.needs_reorder) || (filter === 'bo' && r.p.backordered_qty > 0) || (filter === 'hold' && r.p.on_hold > 0))),
-  [items, locs, inv, q, cat, filter, pol])
+    && (filter === 'all' || (filter === 'low' && r.p.needs_reorder) || (filter === 'bo' && boShort[r.id] > 0) || (filter === 'hold' && r.p.on_hold > 0))),
+  [items, locs, inv, q, cat, filter, pol, boLines])
 
   const totalValue = rows.reduce((s, r) => s + r.value, 0)
   const avail = (r) => r.total - Number(r.p.on_hold || 0) - Number(r.p.allocated || 0) // = On hand − Allocated
@@ -45,7 +47,7 @@ export default function Inventory() {
       <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Inventory value (shown)" value={money(totalValue)} sub="qty × weighted average cost" />
         <Stat label="Below reorder point" value={policy.filter((p) => p.needs_reorder).length} tone="warn" onClick={() => setFilter('low')} />
-        <Stat label="Backordered items" value={policy.filter((p) => p.backordered_qty > 0).length} tone="bad" sub="Click to see who's waiting" onClick={() => setShowBo(true)} />
+        <Stat label="Backordered items" value={new Set(boLines.map((b) => b.item_id)).size} tone="bad" sub={`${boLines.length} order line${boLines.length === 1 ? '' : 's'} waiting — click for details`} onClick={() => setShowBo(true)} />
         <Stat label="Quality Hold (units)" value={qty(policy.reduce((s, p) => s + Number(p.on_hold), 0))} sub="not available to sell" onClick={() => setFilter('hold')} />
       </div>
 
@@ -70,8 +72,8 @@ export default function Inventory() {
           { label: 'Available to sell', num: true, sort: (r) => avail(r), render: (r) => <span className={avail(r) < 0 ? 'font-semibold text-red-700' : ''}>{qty(avail(r))}</span> },
           { label: 'On order', num: true, sort: (r) => Number(r.p.on_order || 0), render: (r) => (Number(r.p.on_order) ? qty(r.p.on_order) : '') },
           { label: 'ROP', num: true, sort: (r) => Number(r.p.reorder_point || 0), render: (r) => r.p.reorder_point },
-          { label: 'Status', render: (r) => r.p.backordered_qty > 0
-            ? <div><Badge color="red">Backordered {qty(r.p.backordered_qty)}</Badge><div className="text-[11px] text-stone-500">ETA {fmtDate(r.p.backorder_eta)}</div></div>
+          { label: 'Status', render: (r) => boShort[r.id] > 0
+            ? <div><Badge color="red">Backordered {qty(boShort[r.id])}</Badge><div className="text-[11px] text-stone-500">ETA {fmtDate(boLines.filter((b) => b.item_id === r.id).map((b) => b.eta).sort().pop())}</div></div>
             : r.p.needs_reorder ? <Badge color="amber">Reorder</Badge> : <Badge color="green">OK</Badge> },
           { label: 'Avg cost', num: true, sort: (r) => Number(r.avg_cost), render: (r) => money(r.avg_cost) },
           { label: 'Value', num: true, sort: (r) => r.value, render: (r) => money(r.value) },

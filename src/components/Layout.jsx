@@ -88,11 +88,11 @@ export default function Layout({ children }) {
         <button className="rounded-lg p-1.5 hover:bg-stone-100 lg:hidden" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
         <div className="flex items-center gap-1.5 text-xs" title="Realtime sync with all other users">
           <Radio className={cx('h-3.5 w-3.5', status === 'live' ? 'text-emerald-500' : 'text-amber-500')} />
-          <span className={status === 'live' ? 'text-emerald-700' : 'text-amber-700'}>{status === 'live' ? 'Live — synced with all users' : 'Connecting…'}</span>
+          <span className={cx('whitespace-nowrap', status === 'live' ? 'text-emerald-700' : 'text-amber-700')}>{status === 'live' ? <>Live<span className="hidden sm:inline"> — synced with all users</span></> : 'Connecting…'}</span>
         </div>
         <div className="ml-auto flex items-center gap-3">
           <div className="text-right leading-tight">
-            <div className="text-sm font-medium">{profile?.full_name || profile?.email}</div>
+            <div className="max-w-[120px] truncate text-sm font-medium sm:max-w-none">{profile?.full_name || profile?.email}</div>
             <div className="text-[11px] uppercase tracking-wide text-stone-500">{profile?.role}</div>
           </div>
           <button onClick={async () => { await signOut(); nav('/') }} className="flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1.5 text-sm text-stone-700 hover:bg-stone-100" title="Sign out / switch user"><LogOut className="h-4 w-4" /><span className="hidden sm:inline">Sign out</span></button>

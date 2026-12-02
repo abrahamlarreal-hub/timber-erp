@@ -21,7 +21,7 @@ export default function Customers() {
       <PageHeader icon={Users} title="Customers" subtitle="Retail and wholesale accounts. Customers who sign up in the portal appear here automatically." actions={<Button onClick={() => setEdit({})}><Plus className="h-4 w-4" />New customer</Button>} />
       <Card padded={false}>
         <Table rows={customers} onRowClick={setView} columns={[
-          { label: 'Name', render: (c) => <span className="font-medium">{c.name}</span> }, { label: 'Type', render: (c) => <Badge color={c.customer_type === 'Wholesale' ? 'violet' : 'gray'}>{c.customer_type}</Badge> },
+          { label: 'Name', render: (c) => <span className="font-medium">{c.name}</span> }, { label: 'Type', render: (c) => <span className="flex gap-1"><Badge color={c.customer_type === 'Wholesale' ? 'violet' : 'gray'}>{c.customer_type}</Badge>{c.tax_exempt && <Badge color="blue">Tax exempt</Badge>}</span> },
           { label: 'Email', key: 'email' }, { label: 'Phone', key: 'phone' },
           { label: 'Orders', num: true, render: (c) => stats[c.id]?.orders || 0 }, { label: 'Open', num: true, render: (c) => stats[c.id]?.open || '' },
           { label: 'Lifetime spend', num: true, render: (c) => money(stats[c.id]?.spend || 0) }, { label: 'Last order', render: (c) => fmtDate(stats[c.id]?.last) },
@@ -50,7 +50,7 @@ function CustomerModal({ c, onClose }) {
   const [f, setF] = useState({})
   useEffect(() => { if (c) setF({ customer_type: 'Retail', ...c }) }, [c])
   const save = useAction(async () => {
-    const row = { name: f.name, email: f.email || null, phone: f.phone, address: f.address, customer_type: f.customer_type }
+    const row = { name: f.name, email: f.email || null, phone: f.phone, address: f.address, customer_type: f.customer_type, tax_exempt: !!f.tax_exempt, tax_exempt_id: f.tax_exempt ? (f.tax_exempt_id || null) : null }
     const { error } = c.id ? await supabase.from('customers').update(row).eq('id', c.id) : await supabase.from('customers').insert(row)
     if (error) throw new Error(error.message)
   }, { success: 'Customer saved', onSuccess: onClose })
@@ -61,6 +61,8 @@ function CustomerModal({ c, onClose }) {
       <div className="grid gap-3">
         <Field label="Name"><Input value={f.name || ''} onChange={set('name')} /></Field>
         <Field label="Type"><Select value={f.customer_type} onChange={set('customer_type')} options={[{ value: 'Retail', label: 'Retail' }, { value: 'Wholesale', label: 'Wholesale' }]} /></Field>
+        <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={!!f.tax_exempt} onChange={(e) => setF({ ...f, tax_exempt: e.target.checked })} /><b>Tax exempt</b> — no sales tax on this customer's orders (resale, nonprofit, government)</label>
+        {f.tax_exempt && <Field label="Exemption certificate #"><Input value={f.tax_exempt_id || ''} onChange={set('tax_exempt_id')} placeholder="e.g. UT-TC721-48812" /></Field>}
         <Field label="Email" hint="A portal sign-up with this email links to this customer"><Input value={f.email || ''} onChange={set('email')} /></Field>
         <Field label="Phone"><Input value={f.phone || ''} onChange={set('phone')} /></Field>
         <Field label="Address"><Input value={f.address || ''} onChange={set('address')} /></Field>

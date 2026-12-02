@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ShoppingCart, Minus, Plus, Trash2, CreditCard, Banknote, Store, Percent } from 'lucide-react'
 import { rpc } from '../lib/supabase'
 import { useItems, useLocations, useCustomers, useInventory, useSettings, useAction } from '../lib/hooks'
@@ -18,13 +18,17 @@ export default function POS() {
   const locs = useLocations().data || []
   const customers = useCustomers().data || []
   const inv = useInventory().data || []
-  const tax = Number(useSettings().data?.map.tax_rate || 0)
+  const taxRate = Number(useSettings().data?.map.tax_rate || 0)
   const retail = locs.find((l) => l.kind === 'retail')
   const [loc, setLoc] = useState('')
   const locationId = Number(loc || retail?.id)
   const [cart, setCart] = useState([])
   const [disc, setDisc] = useState(0)
   const [cust, setCust] = useState('')
+  const [exempt, setExempt] = useState(false)
+  const custRow = customers.find((c) => c.id === Number(cust))
+  useEffect(() => { setExempt(!!custRow?.tax_exempt) }, [cust]) // exempt customers default to tax-exempt
+  const tax = exempt ? 0 : taxRate
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('')
   const [receipt, setReceipt] = useState(null)
@@ -73,11 +77,11 @@ export default function POS() {
   }, [cart, disc, tax])
 
   const checkout = useAction((method) => rpc('pos_checkout', {
-    p_customer: cust ? Number(cust) : null, p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_payment_method: method, p_credit_code: credit?.code || null,
-  }), { success: 'Sale completed — inventory, revenue and COGS posted', onSuccess: (id) => { setReceipt(id); setCart([]); setDisc(0); setCust(''); setCredit(null); setCreditText('') } })
+    p_customer: cust ? Number(cust) : null, p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_payment_method: method, p_credit_code: credit?.code || null, p_tax_exempt: exempt,
+  }), { success: 'Sale completed — inventory, revenue and COGS posted', onSuccess: (id) => { setReceipt(id); setCart([]); setDisc(0); setCust(''); setExempt(false); setCredit(null); setCreditText('') } })
   const reserve = useAction(() => rpc('pos_reserve_for_pickup', {
     p_customer: Number(cust), p_location: locationId, p_lines: cart, p_discount_pct: Number(disc || 0), p_pickup: pickup.date, p_pickup_time: pickup.time || null,
-  }), { success: 'Reserved for pickup — the customer pays when they collect it', onSuccess: (id) => { setPickup(null); setCart([]); setDisc(0); setCust(''); nav(`/sales/${id}`) } })
+  }).then(async (id) => { if (exempt && !custRow?.tax_exempt) await rpc('set_tax_exempt', { p_order: id, p_exempt: true }); return id }), { success: 'Reserved for pickup — the customer pays when they collect it', onSuccess: (id) => { setPickup(null); setCart([]); setDisc(0); setCust(''); nav(`/sales/${id}`) } })
 
   const byId = Object.fromEntries(items.map((i) => [i.id, i]))
   const short = cart.some((l) => l.qty > stock(l.item_id))
@@ -154,6 +158,10 @@ export default function POS() {
             <Field label="Customer (optional)"><Select placeholder="Walk-in" value={cust} onChange={(e) => setCust(e.target.value)} options={customers.map((c) => ({ value: c.id, label: c.name }))} /></Field>
             <Field label="Whole-order discount %"><Input type="number" min="0" max="100" value={disc} onChange={(e) => setDisc(e.target.value)} /></Field>
           </div>
+          <label className={cx('mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm', exempt ? 'border-sky-300 bg-sky-50' : 'border-stone-200')}>
+            <input type="checkbox" checked={exempt} onChange={(e) => setExempt(e.target.checked)} />
+            <span><b>Tax exempt</b> <span className="text-xs text-stone-500">{custRow?.tax_exempt ? `customer certificate ${custRow.tax_exempt_id || 'on file'}` : 'resale, nonprofit or government — no sales tax charged'}</span></span>
+          </label>
           <div className="mt-3">
             {credit ? (
               <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800"><span>Store credit <b className="font-mono">{credit.code}</b> — balance {money(credit.balance)}</span><button className="text-xs underline" onClick={() => { setCredit(null); setCreditText('') }}>Remove</button></div>
@@ -167,7 +175,7 @@ export default function POS() {
             <div className="flex justify-between"><dt className="text-stone-500">Subtotal</dt><dd className="tabular-nums">{money(t.sub)}</dd></div>
             {t.lineD > 0.004 && <div className="flex justify-between"><dt className="text-stone-500">Item discounts</dt><dd className="tabular-nums">−{money(t.lineD)}</dd></div>}
             <div className="flex justify-between"><dt className="text-stone-500">{t.lineD > 0.004 ? 'Order discount' : 'Discount'}</dt><dd className="tabular-nums">−{money(t.orderD)}</dd></div>
-            <div className="flex justify-between"><dt className="text-stone-500">Sales tax ({(tax * 100).toFixed(2)}%)</dt><dd className="tabular-nums">{money(t.tx)}</dd></div>
+            <div className="flex justify-between"><dt className="text-stone-500">{exempt ? 'Sales tax — EXEMPT' : `Sales tax (${(tax * 100).toFixed(2)}%)`}</dt><dd className="tabular-nums">{money(t.tx)}</dd></div>
             <div className="flex justify-between border-t border-stone-200 pt-2 text-lg font-semibold"><dt>Total</dt><dd className="tabular-nums">{money(t.total)}</dd></div>
             {credit && <><div className="flex justify-between text-emerald-700"><dt>Store credit {credit.code}</dt><dd className="tabular-nums">−{money(Math.min(Number(credit.balance), t.total))}</dd></div>
               <div className="flex justify-between font-semibold"><dt>Still to pay (card / cash)</dt><dd className="tabular-nums">{money(Math.max(0, t.total - Number(credit.balance)))}</dd></div></>}

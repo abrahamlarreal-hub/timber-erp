@@ -234,8 +234,8 @@ export default function Assistant() {
   return (
     <>
       {!open && (
-        <button onClick={() => setOpen(true)} className="no-print fixed bottom-5 right-5 z-40 flex items-center gap-2 rounded-full bg-brand-800 px-4 py-3 text-sm font-medium text-white shadow-xl hover:bg-brand-900">
-          <Sparkles className="h-4 w-4" />Ask Timbrina
+        <button onClick={() => setOpen(true)} title="Ask Timbrina" className="no-print fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full bg-brand-800 p-3 text-sm font-medium text-white shadow-xl hover:bg-brand-900 sm:bottom-5 sm:right-5 sm:px-4">
+          <Sparkles className="h-5 w-5 sm:h-4 sm:w-4" /><span className="hidden sm:inline">Ask Timbrina</span>
         </button>
       )}
       {open && (

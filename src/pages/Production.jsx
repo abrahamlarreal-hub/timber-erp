@@ -17,10 +17,10 @@ export default function Production() {
   const [complete, setComplete] = useState(null)
   const [start, setStart] = useState(null)
   const [done, setDone] = useState(null) // last completed order, for the confirmation banner
-  const doneMo = useQuery({ enabled: !!done, queryKey: ['done_mo', done?.id], queryFn: () => sel(supabase.from('production_orders').select('number, unit_cost, qty_good, qty_scrapped, started_at, finished_at, item_id, item:items(name, uom), location:locations(name)').eq('id', done.id).single()) }).data
+  const doneMo = useQuery({ enabled: !!done, queryKey: ['done_mo', done?.id], queryFn: () => sel(supabase.from('production_orders').select('number, unit_cost, qty_good, qty_scrapped, started_at, finished_at, item_id, item:items(name, uom), location:locations!production_orders_location_id_fkey(name)').eq('id', done.id).single()) }).data
   const { data: orders = [] } = useQuery({
     queryKey: ['production_orders'],
-    queryFn: () => sel(supabase.from('production_orders').select('*, item:items(name, sku, uom, category, item_type), location:locations(code)').order('created_at', { ascending: false }).limit(200)),
+    queryFn: () => sel(supabase.from('production_orders').select('*, item:items(name, sku, uom, category, item_type), location:locations!production_orders_location_id_fkey(code, name), for_loc:locations!production_orders_for_location_id_fkey(name)').order('created_at', { ascending: false }).limit(200)),
   })
   const cancel = useAction((id) => rpc('cancel_production_order', { p_id: id }), { success: 'Production order cancelled (components returned if issued)' })
   const [group, setGroup] = useState('')
@@ -43,6 +43,7 @@ export default function Production() {
           <div className="mt-2 flex flex-wrap gap-3 text-xs"><Link className="font-medium text-brand-700 hover:underline" to={`/inventory?item=${doneMo.item_id}`}>Inventory movement →</Link><Link className="font-medium text-brand-700 hover:underline" to={`/financials?tab=activity&q=${doneMo.number}`}>Financial postings →</Link><button className="text-stone-500 underline" onClick={() => setDone(null)}>dismiss</button></div>
         </div>
       )}
+      {tab === 'orders' && <AssembleNow />}
       {tab === 'forecast' ? <ProductionForecast /> : tab === 'report' ? <ProductionReport /> : (
         <Card padded={false}>
           <div className="flex flex-wrap items-end gap-3 border-b border-stone-100 p-3">
@@ -103,7 +104,37 @@ function ComponentCheck({ itemId, qtyNeeded, locationId }) {
         { label: 'On hand here', num: true, render: (r) => <span className={r.have < r.need ? 'font-semibold text-red-600' : ''}>{qty(r.have)}</span> },
         { label: 'Cost', num: true, render: (r) => money(r.cost) },
       ]} footer={<tr><td className="td" colSpan={4}>Estimated rolled-up cost {qtyNeeded ? `(${money(total / qtyNeeded)} / unit)` : ''}</td><td className="td num">{money(total)}</td></tr>} />
-      {rows.some((r) => r.have < r.need) && <p className="mt-2 text-xs text-red-600">Some components are short at this location — transfer stock or wait for the PO before starting.</p>}
+      {rows.some((r) => r.have < r.need) && <MissingParts rows={rows} locationId={Number(locationId)} />}
+    </div>
+  )
+}
+
+// Short components for a build → move them from other locations first, then buy (PO to the workshop) or build sub-assemblies
+export function MissingParts({ rows, locationId }) {
+  const inv = useInventory().data || []
+  const boms = useQuery({ queryKey: ['bom_all'], queryFn: () => sel(supabase.from('bom_lines').select('parent_item_id')) }).data || []
+  const items = useItems().data || []
+  const locs = useLocations().data || []
+  const plan = rows.filter((r) => r.have < r.need).map((r) => {
+    let left = r.need - r.have; const transfers = []
+    inv.filter((x) => x.item_id === r.component_item_id && x.location_id !== locationId && Number(x.qty) > 0 && locs.find((l) => l.id === x.location_id)?.kind !== 'quarantine')
+      .sort((a, b) => b.qty - a.qty).forEach((x) => { if (left <= 0) return; const q = Math.min(left, Math.floor(Number(x.qty))); if (q > 0) { transfers.push({ from: x.location_id, qty: q }); left -= q } })
+    const it = items.find((i) => i.id === r.component_item_id) || {}
+    const made = boms.some((b) => b.parent_item_id === r.component_item_id)
+    return { r, transfers, rest: left > 0 ? Math.max(Math.ceil(left), made ? 1 : Number(it.min_order_qty || 1)) : 0, route: made ? 'build' : 'buy', it }
+  })
+  const go = useAction(() => rpc('replenish_locations', { p_source: 'Parts for production', p_lines: plan.flatMap((p) => [
+    ...p.transfers.map((t) => ({ item_id: p.r.component_item_id, location_id: locationId, qty: t.qty, route: 'transfer', from_location_id: t.from })),
+    ...(p.rest > 0 ? [{ item_id: p.r.component_item_id, location_id: locationId, qty: p.rest, route: p.route }] : [])]) }),
+  { success: (r) => `Parts on the way: ${[...r.transfers, ...r.purchase_orders, ...r.production_orders].join(', ')}` })
+  return (
+    <div className="mt-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+      <div className="font-semibold">Not enough parts at this location to start the build:</div>
+      <ul className="mt-1 list-disc pl-5">{plan.map((p) => <li key={p.r.component_item_id}>{p.r.component.name}: short {qty(p.r.need - p.r.have)}
+        {p.transfers.length > 0 && <> → transfer {p.transfers.map((t) => `${qty(t.qty)} from ${locs.find((l) => l.id === t.from)?.name}`).join(', ')}</>}
+        {p.rest > 0 && <> → {p.route === 'build' ? 'build' : `buy from ${p.it.supplier?.name || 'supplier'}`} {qty(p.rest)}</>}</li>)}</ul>
+      <Button size="sm" className="mt-2" loading={go.isPending} onClick={() => go.mutate()}>Get the missing parts</Button>
+      <span className="ml-2 text-stone-600">Transfers happen now; purchases appear under Purchase Orders. You can still create the order now and start it once parts arrive.</span>
     </div>
   )
 }
@@ -309,5 +340,50 @@ function ProductionForecast() {
         <p><b>Capacity check:</b> compares the suggested builds with the workshop's typical good output per week over the last 8 weeks. This is make-to-stock planning from the forecast; MRP covers confirmed customer orders and the components they need.</p>
       </Explain>
     </div>
+  )
+}
+
+// How many bundles / made products must be assembled right now for customers who are waiting
+export function AssembleNow({ onStarted }) {
+  const { data = [] } = useRpcQuery('build_now', {})
+  const wks = (useLocations().data || []).find((l) => l.kind === 'production')?.id
+  const [qtys, setQtys] = useState({})
+  const [open, setOpen] = useState(null)
+  const build = useAction(({ item, q }) => rpc('build_for_backorders', { p_item: item, p_qty: q, p_start: true }),
+    { success: (r) => (r.started ? `${r.number} created and started — components issued to work in process` : `${r.number} planned — not enough parts to start yet (use Get the missing parts)`) })
+  const fulfill = useAction((item) => rpc('fulfill_backorders', { p_item: item }),
+    { success: (r) => `Moved ${r.transfers.length} lot(s) of stock; fulfilled ${r.fulfilled.join(', ') || 'no orders'}${r.ready_for_pickup.length ? `; ready for pickup: ${r.ready_for_pickup.join(', ')}` : ''}` })
+  const waiting = data.filter((x) => Number(x.waiting_qty) > 0)
+  const kits = waiting.filter((x) => x.is_kit).reduce((s, x) => s + Number(x.build_now), 0)
+  const total = waiting.reduce((s, x) => s + Number(x.build_now), 0)
+  if (!waiting.length) return <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">✓ Nothing to assemble right now — no customer orders are waiting on products we make.</div>
+  return (
+    <Card className="mb-5 border-2 border-amber-300" padded={false}
+      title={<span>Assemble now: <b className="text-amber-800">{qty(kits)} bundle{kits === 1 ? '' : 's'}</b> (gift sets & kits) · {qty(total)} made items in total</span>}
+      subtitle="Products customers are waiting for. Build now = waiting − spare finished stock we can move − builds already planned.">
+      <div className="divide-y divide-stone-100">
+        {waiting.map((x) => {
+          const q = qtys[x.item_id] ?? Math.ceil(Number(x.build_now))
+          return (
+            <div key={x.item_id} className="px-4 py-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="min-w-[200px] flex-1"><div className="font-semibold">{x.name} {x.is_kit && <Badge color="brown">bundle</Badge>}</div>
+                  <div className="text-xs text-stone-600">{qty(x.waiting_qty)} {x.uom} waiting on {x.waiting_orders} order{x.waiting_orders === 1 ? '' : 's'} (first due {fmtDate(x.first_due)}) · {qty(x.spare_finished)} spare finished elsewhere · {qty(x.in_production)} already in production</div></div>
+                <div className="text-center"><div className="text-2xl font-bold tabular-nums text-amber-800">{qty(x.build_now)}</div><div className="text-[10px] uppercase text-stone-500">build now</div></div>
+                <div className="text-center"><div className={`text-lg font-semibold tabular-nums ${Number(x.can_build) < Number(x.build_now) ? 'text-red-700' : 'text-emerald-700'}`}>{qty(x.can_build)}</div><div className="text-[10px] uppercase text-stone-500">parts allow</div></div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {Number(x.spare_finished) > 0 && <Button size="sm" variant="success" loading={fulfill.isPending} onClick={() => fulfill.mutate(x.item_id)}>Move stock & fulfil orders</Button>}
+                  {Number(x.build_now) > 0 && <><Input type="number" min="1" className="w-20 py-1" value={q} onChange={(e) => setQtys({ ...qtys, [x.item_id]: e.target.value })} />
+                    <Button size="sm" loading={build.isPending} onClick={() => build.mutate({ item: x.item_id, q: Number(q) })}>Build {qty(q)}</Button></>}
+                  <Button size="sm" variant="ghost" onClick={() => setOpen(open === x.item_id ? null : x.item_id)}>{open === x.item_id ? 'Hide parts' : 'Parts'}</Button>
+                </div>
+              </div>
+              {open === x.item_id && <ComponentCheck itemId={x.item_id} qtyNeeded={q || 1} locationId={wks} />}
+            </div>
+          )
+        })}
+      </div>
+      <p className="px-4 pb-3 text-[11px] text-stone-500"><b>Build</b> creates the production order and starts it if the parts are there (components → work in process). <b>Complete</b> it in the list below to receive finished goods at rolled-up cost, then <b>Move stock &amp; fulfil orders</b>: stock moves to each order's location and wholesale orders are fulfilled (revenue, sales tax, COGS posted); pickup orders become ready for the customer to collect and pay.</p>
+    </Card>
   )
 }

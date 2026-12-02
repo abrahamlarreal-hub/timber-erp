@@ -20,7 +20,11 @@ export default function SalesOrderDetail() {
   const [checkout, setCheckout] = useState(false)
   const [orderMissing, setOrderMissing] = useState(false)
   const returns = useQuery({ enabled: !!o, queryKey: ['returns_for', id], queryFn: () => sel(supabase.from('returns').select('*, lines:return_lines(*, item:items(name))').eq('sales_order_id', id)) })
-  const shortLines = (o?.status === 'Placed' ? o.lines : []).filter((l) => Number(inv.find((r) => r.item_id === l.item_id && r.location_id === o.location_id)?.qty || 0) < Number(l.qty))
+  // same definition as the Backorder tab: stock at this order's location after earlier-due orders there take their share
+  const boAll = useQuery({ enabled: o?.status === 'Placed', queryKey: ['backorders'], queryFn: () => rpc('backorder_list').then((rs) => rs.map((r, i) => ({ ...r, _k: i }))) }).data || []
+  const boMine = boAll.filter((b) => b.order_id === o?.id)
+  const shortLines = (o?.status === 'Placed' ? o.lines : []).filter((l) => boMine.some((b) => b.so_line_id === l.id))
+  const shortQty = (l) => Number(boMine.find((b) => b.so_line_id === l.id)?.short || 0)
   const etas = useQuery({
     enabled: shortLines.length > 0,
     queryKey: ['eta', id, shortLines.map((l) => l.id).join()],
@@ -32,6 +36,7 @@ export default function SalesOrderDetail() {
   const related = useQuery({ enabled: !!o, queryKey: ['related', id, o?.backorder_of], queryFn: () => sel(supabase.from('sales_orders').select('id, number, status').or(`backorder_of.eq.${id}${o?.backorder_of ? `,id.eq.${o.backorder_of}` : ''}`)) })
   const close = useAction(() => rpc('close_sales_order', { p_id: o.id }), { success: 'Order closed — payment recorded' })
   const cancel = useAction(() => rpc('cancel_sales_order', { p_id: o.id, p_reason: 'Cancelled by staff' }), { success: 'Order cancelled' })
+  const setExempt = useAction((v) => rpc('set_tax_exempt', { p_order: o.id, p_exempt: v }), { success: (_, v) => (v ? 'Order marked tax exempt — tax removed' : 'Sales tax added back') })
   const setTime = useAction((t) => rpc('set_pickup_time', { p_order: o.id, p_time: t || null }), { success: 'Pickup time updated' })
   if (isLoading || !o) return <Spinner />
   const margin = o.cogs && o.subtotal ? ((o.subtotal - o.discount - o.cogs) / (o.subtotal - o.discount)) * 100 : null
@@ -81,8 +86,11 @@ export default function SalesOrderDetail() {
             { label: 'Availability', render: (l) => {
               if (o.status !== 'Placed') return Number(l.qty_returned) ? <Badge color="amber">{qty(l.qty_returned)} returned</Badge> : <Badge color="green">Shipped</Badge>
               const have = Number(inv.find((r) => r.item_id === l.item_id && r.location_id === o.location_id)?.qty || 0)
-              if (have >= Number(l.qty)) return <Badge color="green">In stock ({qty(have)})</Badge>
-              return <div><Badge color="red">Backordered — {qty(Number(l.qty) - have)} short</Badge><div className="mt-0.5 text-xs text-stone-500">Est. available {etas.data?.[l.id] ? fmtDate(etas.data[l.id]) : '…'}</div></div>
+              const b = boMine.find((x) => x.so_line_id === l.id)
+              if (!b) return <Badge color="green">In stock ({qty(have)} here)</Badge>
+              return <div><Badge color="red">Backordered — {qty(b.short)} short</Badge>
+                <div className="mt-0.5 text-xs text-stone-500">{have > 0 && Number(b.short) < Number(l.qty) ? `${qty(have)} here, some promised to earlier orders · ` : ''}Est. available {fmtDate(b.eta)}</div>
+                {Number(b.spare_elsewhere) > 0 && <div className="text-xs text-emerald-700">{qty(b.spare_elsewhere)} spare at other locations — use Order the missing items to transfer</div>}</div>
             } },
           ]} />
         </Card>
@@ -98,7 +106,9 @@ export default function SalesOrderDetail() {
             <div className="my-2 border-t" />
             <div className="flex justify-between"><dt className="text-stone-500">Subtotal</dt><dd>{money(o.subtotal)}</dd></div>
             <div className="flex justify-between"><dt className="text-stone-500">Discounts</dt><dd>−{money(o.discount)}</dd></div>
-            <div className="flex justify-between"><dt className="text-stone-500">Sales tax</dt><dd>{money(o.tax)}</dd></div>
+            <div className="flex items-center justify-between"><dt className="text-stone-500">Sales tax {o.status === 'Placed' && !(Number(o.prepaid_amount) > 0)
+              ? <label className="ml-2 inline-flex items-center gap-1 text-xs"><input type="checkbox" checked={!!o.tax_exempt} onChange={(e) => setExempt.mutate(e.target.checked)} />exempt</label>
+              : o.tax_exempt ? <Badge color="blue">exempt</Badge> : null}</dt><dd>{money(o.tax)}</dd></div>
             <div className="flex justify-between font-semibold"><dt>Total</dt><dd>{money(o.total)}</dd></div>
             {Number(o.cogs) > 0 && <><div className="flex justify-between"><dt className="text-stone-500">Cost of goods sold</dt><dd>{money(o.cogs)}</dd></div>
               <div className="flex justify-between"><dt className="text-stone-500">Gross margin</dt><dd>{pct(margin)}</dd></div></>}
@@ -120,50 +130,51 @@ export default function SalesOrderDetail() {
         </Card>
       )}
       <ReceiptModal id={receipt} onClose={() => setReceipt(null)} />
-      {orderMissing && <OrderMissing o={o} lines={shortLines} inv={inv} onClose={() => setOrderMissing(false)} />}
+      {orderMissing && <OrderMissing o={o} onClose={() => setOrderMissing(false)} />}
       {checkout && <PickupCheckout orderId={o.id} onClose={() => setCheckout(false)} />}
     </>
   )
 }
 
-// Backordered lines on this order → purchase orders (bought items) or production orders (made items), in one click
-function OrderMissing({ o, lines, inv, onClose }) {
-  const items = useItems().data || []
-  const policy = usePolicy().data || []
-  const locs = useLocations().data || []
-  const nav = useNavigate()
-  const stockAt = (id, loc) => Number(inv.find((r) => r.item_id === id && r.location_id === loc)?.qty || 0)
-  const rows = lines.map((l) => {
-    const it = items.find((i) => i.id === l.item_id) || {}; const p = policy.find((x) => x.item_id === l.item_id) || {}
-    const need = Number(l.qty) - stockAt(l.item_id, o.location_id)
-    const elsewhere = locs.filter((x) => x.id !== o.location_id && x.kind !== 'quarantine').map((x) => [x, stockAt(l.item_id, x.id)]).filter(([, q]) => q > 0)
-    const onOrder = Number(p.on_order || 0)
-    const suggest = Math.max(0, need - onOrder) > 0 ? Math.max(Math.ceil(need - onOrder), Number(it.min_order_qty || 1)) : 0
-    return { l, it, p, need, elsewhere, onOrder, suggest }
-  })
-  const [qtys, setQtys] = useState({})
-  const ready = items.length > 0 && policy.length > 0
-  useEffect(() => { if (ready) setQtys(Object.fromEntries(rows.map((r) => [r.l.item_id, r.suggest]))) }, [ready]) // eslint-disable-line
-  const go = useAction(() => rpc('create_suggested_orders', { p_source: `Backorder ${o.number}`,
-    p_lines: rows.filter((r) => Number(qtys[r.l.item_id]) > 0).map((r) => ({ item_id: r.l.item_id, qty: Number(qtys[r.l.item_id]), need_date: o.due_date })) }),
-  { success: (r) => `Created ${[...(r.purchase_orders || []), ...(r.production_orders || [])].join(', ')} for ${o.number}`, onSuccess: onClose })
+// Backordered lines on this order → transfer spare stock from other locations to this order's location first;
+// whatever is still missing becomes a purchase order (delivered here) or a production order (built for here)
+function OrderMissing({ o, onClose }) {
+  const { data: plan } = useQuery({ queryKey: ['plan_missing', o.id], queryFn: () => rpc('plan_order_missing', { p_order: o.id }) })
+  const [make, setMake] = useState({})
+  useEffect(() => { if (plan) setMake(Object.fromEntries(plan.lines.map((l) => [l.item_id, l.make_qty]))) }, [plan])
+  const [done, setDone] = useState(null)
+  const go = useAction(() => rpc('replenish_locations', { p_source: `Backorder ${o.number}`, p_lines: plan.lines.flatMap((l) => [
+    ...l.transfers.map((t) => ({ item_id: l.item_id, location_id: plan.location_id, qty: t.qty, route: 'transfer', from_location_id: t.from_location_id })),
+    ...(Number(make[l.item_id]) > 0 ? [{ item_id: l.item_id, location_id: plan.location_id, qty: Number(make[l.item_id]), route: l.route }] : [])]) }),
+  { success: () => `Missing items for ${o.number} are on the way`, onSuccess: (r) => setDone(r) })
+  if (!plan) return <Modal open onClose={onClose} title="Order the missing items"><p className="text-sm text-stone-500">Working out the plan…</p></Modal>
+  const nothing = plan.lines.every((l) => !l.transfers.length && !Number(make[l.item_id]))
   return (
-    <Modal open onClose={onClose} title={`Order the missing items for ${o.number}`} size="xl"
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!rows.some((r) => Number(qtys[r.l.item_id]) > 0)} loading={go.isPending} onClick={() => go.mutate()}><ShoppingBag className="h-4 w-4" />Create orders</Button></>}>
+    <Modal open onClose={onClose} title={`Order the missing items for ${o.number} → ${plan.location}`} size="xl"
+      footer={done ? <Button onClick={onClose}>Done</Button> : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={nothing} loading={go.isPending} onClick={() => go.mutate()}><ShoppingBag className="h-4 w-4" />Transfer &amp; order</Button></>}>
+      {done ? (
+        <div className="space-y-2 text-sm">
+          {done.transfers.length > 0 && <div className="rounded-lg bg-emerald-50 p-3"><b>Transferred now to {plan.location}:</b> {done.transfers.join(' · ')}<div className="text-xs text-stone-600">Stock moved between locations — $0 change in company inventory value.</div></div>}
+          {done.purchase_orders.length > 0 && <div className="rounded-lg bg-sky-50 p-3"><b>Purchase orders sent:</b> {done.purchase_orders.map((n) => <Link key={n} className="mr-2 font-medium text-brand-700 hover:underline" to="/purchasing">{n}</Link>)}<div className="text-xs text-stone-600">Delivered to {plan.location}; listed on the Purchase Orders page.</div></div>}
+          {done.production_orders.length > 0 && <div className="rounded-lg bg-amber-50 p-3"><b>Production orders planned:</b> {done.production_orders.join(', ')}<div className="text-xs text-stone-600">Built at the workshop for {plan.location} — see Production.</div></div>}
+          <p className="text-xs text-stone-500">When everything is at {plan.location}, the red banner disappears and the order can be fulfilled / picked up.</p>
+        </div>
+      ) : (<>
       <table className="w-full text-sm">
-        <thead><tr className="text-left text-xs uppercase text-stone-500"><th className="py-1">Item</th><th className="text-right">Short here</th><th className="text-right">Already on order</th><th>Order from</th><th className="text-right">Qty to order</th></tr></thead>
-        <tbody className="divide-y divide-stone-100">{rows.map((r) => (
-          <tr key={r.l.item_id}>
-            <td className="py-2"><div className="font-medium">{r.it.name}</div>
-              {r.elsewhere.length > 0 && <div className="text-[11px] text-amber-700">In stock elsewhere: {r.elsewhere.map(([x, q]) => `${qty(q)} at ${x.name}`).join(', ')} — a transfer (Inventory → Transfer) may be faster</div>}</td>
-            <td className="text-right font-semibold text-red-700">{qty(r.need)} {r.it.uom}</td>
-            <td className="text-right">{r.onOrder > 0 ? <span>{qty(r.onOrder)} <span className="block text-[11px] text-stone-500">arriving {fmtDate(r.p.next_expected)}</span></span> : '—'}</td>
-            <td className="text-xs">{r.p.is_made ? 'Build — production order (Orem Workshop)' : `${r.it.supplier?.name || 'supplier'} · ${r.it.lead_time_days}d → arrives ~${fmtDate(addDays(isoDate(), Number(r.it.lead_time_days || 0)))}`}</td>
-            <td className="text-right"><Input type="number" min="0" className="ml-auto w-24 py-1 text-right" value={qtys[r.l.item_id] ?? ''} onChange={(e) => setQtys({ ...qtys, [r.l.item_id]: e.target.value })} /></td>
+        <thead><tr className="text-left text-xs uppercase text-stone-500"><th className="py-1">Item</th><th className="text-right">Short here</th><th>1 · Transfer from other locations</th><th className="text-right">Already on order</th><th>2 · Still missing → order</th></tr></thead>
+        <tbody className="divide-y divide-stone-100">{plan.lines.map((l) => (
+          <tr key={l.item_id} className="align-top">
+            <td className="py-2 font-medium">{l.name}</td>
+            <td className="py-2 text-right font-semibold text-red-700">{qty(l.short)} {l.uom}</td>
+            <td className="py-2 text-xs">{l.transfers.length ? l.transfers.map((t) => <div key={t.from_location_id} className="text-emerald-700">{qty(t.qty)} from {t.from}</div>) : <span className="text-stone-400">none spare elsewhere</span>}</td>
+            <td className="py-2 text-right text-xs">{Number(l.already_on_order) > 0 ? qty(l.already_on_order) : '—'}</td>
+            <td className="py-2"><div className="flex items-center gap-2"><Input type="number" min="0" className="w-20 py-1 text-right" value={make[l.item_id] ?? 0} onChange={(e) => setMake({ ...make, [l.item_id]: e.target.value })} />
+              <span className="text-xs text-stone-600">{l.route === 'build' ? 'build (production order)' : `buy from ${l.supplier || 'supplier'} · ${l.lead_time_days}d`}</span></div></td>
           </tr>))}</tbody>
       </table>
-      {ready && rows.every((r) => r.suggest === 0) && <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">Everything missing is already on order (see “Already on order”), so nothing new is needed. You can still enter a quantity to order extra.</div>}
-      <p className="mt-3 text-xs text-stone-500">Suggested quantity = what's short at {o.location?.name} − what's already on order (rounded up to the supplier's minimum order). Orders are tagged “Backorder {o.number}” and dated for the order's due date ({fmtDate(o.due_date)}). Bought items become a sent PO; made items become a planned production order. Once the stock arrives, this order can be fulfilled.</p>
+      {nothing && <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">Everything missing is already on order for {plan.location}. You can still enter a quantity to order extra.</div>}
+      <p className="mt-3 text-xs text-stone-500">Step 1 moves spare stock (not promised to other orders) to {plan.location} right away. Step 2 orders only what's still missing: a purchase order delivered to {plan.location} (it appears on the Purchase Orders page) or a production order built for {plan.location}. Orders are tagged “Backorder {o.number}”.</p>
+      </>)}
     </Modal>
   )
 }

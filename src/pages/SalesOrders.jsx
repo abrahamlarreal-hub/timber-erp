@@ -18,27 +18,34 @@ export default function SalesOrders() {
     enabled: tab !== 'repeat',
     queryKey: ['sales_orders', tab],
     queryFn: () => {
-      let q = supabase.from('sales_orders').select('*, customer:customers(name), location:locations(code)').order('order_date', { ascending: false }).limit(300)
+      let q = supabase.from('sales_orders').select('*, customer:customers(name), location:locations(code, name)').order('order_date', { ascending: false }).limit(300)
       if (tab === 'open') q = q.in('status', ['Placed', 'Fulfilled'])
       else if (tab === 'orders') q = q.in('source', ['SO', 'WEB'])
       else if (tab === 'pos') q = q.eq('source', 'POS')
       return sel(q)
     },
   })
+  // same backorder definition as Inventory → Backordered items
+  const bo = useQuery({ queryKey: ['backorders'], queryFn: () => rpc('backorder_list').then((rs) => rs.map((r, i) => ({ ...r, _k: i }))) }).data || []
+  const boByOrder = bo.reduce((m, b) => { (m[b.order_id] ||= []).push(b); return m }, {})
+  const [onlyBo, setOnlyBo] = useState(false)
+  const rows = onlyBo ? data.filter((r) => boByOrder[r.id]) : data
   return (
     <>
       <PageHeader icon={ClipboardList} title="Sales Orders" subtitle="Order Placed → Fulfilled (shipped/picked up: inventory & revenue posted) → Closed (paid) or Cancelled"
         actions={<Button onClick={() => setShow(true)}><Plus className="h-4 w-4" />New sales order</Button>} />
       <Tabs value={tab} onChange={setTab} tabs={[{ value: 'open', label: 'Open' }, { value: 'orders', label: 'All orders' }, { value: 'pos', label: 'POS sales' }, { value: 'all', label: 'Everything' }, { value: 'repeat', label: 'Subscriptions' }]} />
-      {tab === 'repeat' ? <RepeatOrdersAdmin /> : <Card padded={false}>
-        <Table rows={data} onRowClick={(r) => nav(`/sales/${r.id}`)} columns={[
+      {tab === 'repeat' ? <RepeatOrdersAdmin /> : <Card padded={false} title={tab === 'open' ? `${Object.keys(boByOrder).length} open order${Object.keys(boByOrder).length === 1 ? '' : 's'} backordered · ${bo.length} backordered line${bo.length === 1 ? '' : 's'} (same count as Inventory → Backordered items)` : undefined}
+        actions={tab === 'open' && <label className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={onlyBo} onChange={(e) => setOnlyBo(e.target.checked)} />Only backordered</label>}>
+        <Table rows={rows} onRowClick={(r) => nav(`/sales/${r.id}`)} columns={[
           { label: 'Number', render: (r) => <span className="font-medium">{r.number}</span> },
           { label: 'Channel', render: (r) => <Badge color={r.source === 'WEB' ? 'violet' : r.source === 'POS' ? 'gray' : 'blue'}>{r.source === 'WEB' ? 'Customer portal' : r.source}</Badge> },
           { label: 'Customer', render: (r) => r.customer?.name || <span className="text-stone-400">Walk-in</span> },
-          { label: 'Location', render: (r) => r.location?.code },
+          { label: 'Location', render: (r) => <span title={r.location?.name}>{r.location?.code}</span> },
           { label: 'Ordered', sort: (r) => r.order_date, render: (r) => fmtDate(r.order_date) },
           { label: 'Due', sort: (r) => r.due_date, render: (r) => <span className={r.status === 'Placed' && r.due_date < isoDate() ? 'font-medium text-red-600' : ''}>{fmtDate(r.due_date)}{r.pickup_time && <span className="block text-xs text-stone-500">pickup {fmtTime(r.pickup_time)}</span>}</span> },
           { label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+          { label: 'Stock', render: (r) => (r.status !== 'Placed' ? '' : boByOrder[r.id] ? <Badge color="red">Backordered · {boByOrder[r.id].length} line{boByOrder[r.id].length === 1 ? '' : 's'}</Badge> : <Badge color="green">In stock</Badge>) },
           { label: 'Promo', render: (r) => (r.promo_code ? <Badge color="green">{r.promo_code.toUpperCase()}</Badge> : '') },
           { label: 'Total', num: true, sort: (r) => Number(r.total), render: (r) => money(r.total) },
         ]} />
@@ -53,14 +60,14 @@ export function NewSalesOrder({ open, onClose, onCreated }) {
   const locs = useLocations().data || []
   const customers = useCustomers().data || []
   const inv = useInventory().data || []
-  const [f, setF] = useState({ customer: '', location: '', due: addDays(isoDate(), 3), time: '', discount: 0, notes: '' })
+  const [f, setF] = useState({ customer: '', location: '', due: addDays(isoDate(), 3), time: '', discount: 0, notes: '', exempt: false })
   const [lines, setLines] = useState([])
   const wh = locs.find((l) => l.kind === 'warehouse')
   const loc = Number(f.location || wh?.id)
   const create = useAction(() => rpc('create_sales_order', {
     p_customer: Number(f.customer), p_location: loc, p_lines: lines.map((l) => ({ ...l, qty: Number(l.qty), unit_price: Number(l.unit_price), discount_pct: Number(l.discount_pct) })),
     p_source: 'SO', p_discount_pct: Number(f.discount || 0), p_due: f.due, p_notes: f.notes || null,
-  }).then(async (id) => { if (f.time) await rpc('set_pickup_time', { p_order: id, p_time: f.time }); return id }),
+  }).then(async (id) => { if (f.time) await rpc('set_pickup_time', { p_order: id, p_time: f.time }); if (f.exempt) await rpc('set_tax_exempt', { p_order: id, p_exempt: true }); return id }),
   { success: (id) => 'Sales order placed', onSuccess: (id) => { onClose(); setLines([]); onCreated?.(id) } })
   return (
     <Modal open={open} onClose={onClose} title="New sales order" size="xl"
@@ -74,6 +81,7 @@ export function NewSalesOrder({ open, onClose, onCreated }) {
       </div>
       <div className="mt-4"><LineEditor items={items.filter((i) => i.sellable && Number(i.price) > 0)} lines={lines} setLines={setLines} withDiscount
         stockFor={(id) => Number(inv.find((r) => r.item_id === id && r.location_id === loc)?.qty || 0)} /></div>
+      <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={f.exempt || !!customers.find((c) => c.id === Number(f.customer))?.tax_exempt} disabled={!!customers.find((c) => c.id === Number(f.customer))?.tax_exempt} onChange={(e) => setF({ ...f, exempt: e.target.checked })} /><b>Tax exempt</b> <span className="text-xs text-stone-500">{customers.find((c) => c.id === Number(f.customer))?.tax_exempt ? '— this customer is exempt (certificate on file)' : '— no sales tax on this order'}</span></label>
       <Field label="Notes" className="mt-3"><Textarea rows={2} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Field>
       <p className="mt-2 text-xs text-stone-500">Placing an order reserves demand (MRP & available-to-promise see it). Inventory and revenue post when the order is fulfilled. If stock is short, the line shows as backordered with an estimated available date.</p>
     </Modal>

@@ -127,14 +127,14 @@ export function Modal({ open, onClose, title, children, footer, wide, size }) {
   if (!open) return null
   const w = size === '2xl' ? 'max-w-7xl' : size === 'xl' ? 'max-w-5xl' : wide ? 'max-w-3xl' : 'max-w-lg'
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-stone-900/40 p-4 pt-[6vh] backdrop-blur-[1px]" onMouseDown={onClose}>
-      <div className={cx('w-full rounded-2xl bg-white shadow-2xl', w)} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3.5">
-          <h2 className="text-base font-semibold">{title}</h2>
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-stone-900/40 p-2 pt-[3vh] backdrop-blur-[1px] sm:p-4 sm:pt-[6vh]" onMouseDown={onClose}>
+      <div className={cx('w-full min-w-0 rounded-2xl bg-white shadow-2xl', w)} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between gap-2 border-b border-stone-100 px-4 py-3.5 sm:px-5">
+          <h2 className="min-w-0 text-base font-semibold">{title}</h2>
           <button onClick={onClose} className="rounded-lg p-1 text-stone-400 hover:bg-stone-100"><X className="h-5 w-5" /></button>
         </div>
-        <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-stone-100 bg-stone-50 px-5 py-3 rounded-b-2xl">{footer}</div>}
+        <div className="max-h-[75vh] overflow-auto px-4 py-4 sm:max-h-[70vh] sm:px-5">{children}</div>
+        {footer && <div className="flex flex-wrap justify-end gap-2 rounded-b-2xl border-t border-stone-100 bg-stone-50 px-4 py-3 sm:px-5">{footer}</div>}
       </div>
     </div>
   )
