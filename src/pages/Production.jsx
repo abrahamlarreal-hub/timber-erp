@@ -24,7 +24,8 @@ export default function Production() {
   })
   // one step: issue components (→ work in process) and receive all good units into inventory (→ finished goods)
   const buildNow = useAction(async (o) => {
-    await rpc('start_production_order', { p_id: o.id, p_qty_started: Number(o.qty_planned) })
+    try { await rpc('start_production_order', { p_id: o.id, p_qty_started: Number(o.qty_planned) }) }
+    catch (e) { throw new Error(`${o.number} can't be built yet — ${e.message}. Open Assemble now → Parts → Get the missing parts.`) }
     await rpc('complete_production_order', { p_id: o.id, p_good: Number(o.qty_planned), p_scrapped: 0, p_reworked: 0, p_reason: null, p_notes: 'Built in one step' })
     return o
   }, { success: (o) => `${o.number}: ${qty(o.qty_planned)} ${o.item.name} built and added to inventory`, onSuccess: (o) => setDone({ ...o, good: Number(o.qty_planned), scrap: 0 }) })
@@ -156,8 +157,12 @@ function CreateMO({ open, onClose }) {
   const save = useAction(async () => {
     const id = await rpc('create_production_order', { p_item: Number(f.item), p_qty: Number(f.qty), p_location: Number(f.loc || wks?.id), p_due: f.due, p_notes: f.notes || null })
     if (f.now) {
-      await rpc('start_production_order', { p_id: id, p_qty_started: Number(f.qty) })
-      await rpc('complete_production_order', { p_id: id, p_good: Number(f.qty), p_scrapped: 0, p_reworked: 0, p_reason: null, p_notes: 'Built in one step' })
+      try {
+        await rpc('start_production_order', { p_id: id, p_qty_started: Number(f.qty) })
+        await rpc('complete_production_order', { p_id: id, p_good: Number(f.qty), p_scrapped: 0, p_reworked: 0, p_reason: null, p_notes: 'Built in one step' })
+      } catch (e) {
+        throw new Error(`The production order was created (Planned), but it can't be built yet — ${e.message}. Use "Get the missing parts" below the order, then click Build now.`)
+      }
     }
     return id
   }, { success: () => (f.now ? 'Built — parts issued and finished items added to inventory' : 'Production order created (Planned)'), onSuccess: onClose })
