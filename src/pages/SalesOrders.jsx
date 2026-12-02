@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ClipboardList, Plus } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
@@ -12,6 +12,9 @@ import LineEditor from '../components/LineEditor.jsx'
 
 export default function SalesOrders() {
   const nav = useNavigate()
+  // /sales?open=SO-10187 jumps straight to that order (used by links from POs and production)
+  const [sp] = useSearchParams()
+  useEffect(() => { const n = sp.get('open'); if (n) sel(supabase.from('sales_orders').select('id').eq('number', n).maybeSingle()).then((r) => r && nav(`/sales/${r.id}`, { replace: true })) }, [sp]) // eslint-disable-line
   const [tab, setTab] = useState('open')
   const [show, setShow] = useState(false)
   const { data = [] } = useQuery({

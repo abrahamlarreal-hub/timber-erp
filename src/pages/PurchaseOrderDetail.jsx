@@ -79,6 +79,7 @@ export default function PurchaseOrderDetail() {
         <div className="mb-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-4 text-sm">
           <div className="font-semibold">✅ Receipt posted to {p.number} — into {lastReceipt.loc}</div>
           <ul className="mt-1 list-disc pl-5">{lastReceipt.lines.map((l) => <li key={l.item_id}>{qty(l.qty)} {l.uom} {l.name} — inventory value +{money(l.value)} · <Link className="text-brand-700 hover:underline" to={`/inventory?item=${l.item_id}`}>inventory movement</Link></li>)}</ul>
+          {String(p.source || '').startsWith('Backorder ') && <div className="mt-1 font-medium">This PO was for a backorder — <Link className="text-brand-700 hover:underline" to={`/sales?open=${p.source.replace('Backorder ', '')}`}>open {p.source.replace('Backorder ', '')} to fulfil it →</Link></div>}
           <div className="mt-1">Payable recorded: <b>{money(lastReceipt.lines.reduce((s, l) => s + l.value, 0))}</b> to {p.supplier.name} (due Net {p.supplier.payment_terms_days}). <Link className="font-medium text-brand-700 hover:underline" to={`/financials?tab=activity&q=${p.number}`}>Verify in Financial Activity →</Link> <button className="ml-2 text-xs text-stone-500 underline" onClick={() => setLastReceipt(null)}>dismiss</button></div>
         </div>
       )}

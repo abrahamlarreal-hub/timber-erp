@@ -22,6 +22,12 @@ export default function Production() {
     queryKey: ['production_orders'],
     queryFn: () => sel(supabase.from('production_orders').select('*, item:items(name, sku, uom, category, item_type), location:locations!production_orders_location_id_fkey(code, name), for_loc:locations!production_orders_for_location_id_fkey(name)').order('created_at', { ascending: false }).limit(200)),
   })
+  // one step: issue components (→ work in process) and receive all good units into inventory (→ finished goods)
+  const buildNow = useAction(async (o) => {
+    await rpc('start_production_order', { p_id: o.id, p_qty_started: Number(o.qty_planned) })
+    await rpc('complete_production_order', { p_id: o.id, p_good: Number(o.qty_planned), p_scrapped: 0, p_reworked: 0, p_reason: null, p_notes: 'Built in one step' })
+    return o
+  }, { success: (o) => `${o.number}: ${qty(o.qty_planned)} ${o.item.name} built and added to inventory`, onSuccess: (o) => setDone({ ...o, good: Number(o.qty_planned), scrap: 0 }) })
   const cancel = useAction((id) => rpc('cancel_production_order', { p_id: id }), { success: 'Production order cancelled (components returned if issued)' })
   const [group, setGroup] = useState('')
   const [groupBy, setGroupBy] = useState(true)
@@ -67,7 +73,8 @@ export default function Production() {
             { label: 'Unit cost', num: true, sort: (o) => (o.unit_cost ? Number(o.unit_cost) : null), render: (o) => (o.unit_cost ? money(o.unit_cost) : '') },
             { label: '', render: (o) => (
               <div className="flex gap-1">
-                {o.status === 'Planned' && <Button size="sm" variant="success" onClick={() => setStart(o)}><Play className="h-3.5 w-3.5" />Start</Button>}
+                {o.status === 'Planned' && <Button size="sm" variant="success" loading={buildNow.isPending && buildNow.variables?.id === o.id} onClick={() => buildNow.mutate(o)} title="Issue the parts and receive the finished items into inventory in one step">Build now</Button>}
+                {o.status === 'Planned' && <Button size="sm" variant="secondary" onClick={() => setStart(o)}><Play className="h-3.5 w-3.5" />Start</Button>}
                 {o.status === 'In Progress' && <Button size="sm" variant="success" onClick={() => setComplete(o)}><CheckCircle2 className="h-3.5 w-3.5" />Complete</Button>}
                 {['Planned', 'In Progress'].includes(o.status) && <Button size="sm" variant="ghost" onClick={() => confirm(`Cancel ${o.number}?`) && cancel.mutate(o.id)}><XCircle className="h-3.5 w-3.5" /></Button>}
               </div>) },
@@ -146,9 +153,16 @@ function CreateMO({ open, onClose }) {
   const parents = items.filter((i) => boms.some((b) => b.parent_item_id === i.id))
   const wks = locs.find((l) => l.kind === 'production')
   const [f, setF] = useState({ item: '', qty: 10, loc: '', due: addDays(isoDate(), 3), notes: '' })
-  const save = useAction(() => rpc('create_production_order', { p_item: Number(f.item), p_qty: Number(f.qty), p_location: Number(f.loc || wks?.id), p_due: f.due, p_notes: f.notes || null }), { success: 'Production order created', onSuccess: onClose })
+  const save = useAction(async () => {
+    const id = await rpc('create_production_order', { p_item: Number(f.item), p_qty: Number(f.qty), p_location: Number(f.loc || wks?.id), p_due: f.due, p_notes: f.notes || null })
+    if (f.now) {
+      await rpc('start_production_order', { p_id: id, p_qty_started: Number(f.qty) })
+      await rpc('complete_production_order', { p_id: id, p_good: Number(f.qty), p_scrapped: 0, p_reworked: 0, p_reason: null, p_notes: 'Built in one step' })
+    }
+    return id
+  }, { success: () => (f.now ? 'Built — parts issued and finished items added to inventory' : 'Production order created (Planned)'), onSuccess: onClose })
   return (
-    <Modal open={open} onClose={onClose} title="New production order" wide footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!f.item} loading={save.isPending} onClick={() => save.mutate()}>Create (Planned)</Button></>}>
+    <Modal open={open} onClose={onClose} title="New production order" wide footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!f.item} loading={save.isPending} onClick={() => save.mutate()}>{f.now ? 'Build now' : 'Create (Planned)'}</Button></>}>
       <div className="grid gap-3 sm:grid-cols-4">
         <Field label="Item to build" className="sm:col-span-2"><Select placeholder="Choose…" value={f.item} onChange={(e) => setF({ ...f, item: e.target.value })} options={parents.map((i) => ({ value: i.id, label: `${i.sku} — ${i.name}` }))} /></Field>
         <Field label="Quantity"><Input type="number" min="1" value={f.qty} onChange={(e) => setF({ ...f, qty: e.target.value })} /></Field>
@@ -156,6 +170,10 @@ function CreateMO({ open, onClose }) {
         <Field label="Location" className="sm:col-span-2"><Select value={f.loc || wks?.id || ''} onChange={(e) => setF({ ...f, loc: e.target.value })} options={locs.filter((l) => l.kind !== 'quarantine').map((l) => ({ value: l.id, label: l.name }))} /></Field>
         <Field label="Notes" className="sm:col-span-2"><Input value={f.notes ?? ""} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Field>
       </div>
+      <label className={`mt-3 flex items-start gap-2 rounded-lg border p-2.5 text-sm ${f.now ? 'border-emerald-400 bg-emerald-50' : 'border-stone-200'}`}>
+        <input type="checkbox" className="mt-0.5" checked={!!f.now} onChange={(e) => setF({ ...f, now: e.target.checked })} />
+        <span><b>Build it now</b> — issue the parts and add the finished items to inventory immediately (one step). Leave unticked to create a Planned order and use Start → Complete to record timing, scrap and rework.</span>
+      </label>
       {f.item && <ComponentCheck itemId={Number(f.item)} qtyNeeded={f.qty} locationId={f.loc || wks?.id} />}
     </Modal>
   )

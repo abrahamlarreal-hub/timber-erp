@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Truck, Plus } from 'lucide-react'
 import { supabase, sel, rpc } from '../lib/supabase'
 import { useItems, useLocations, useSuppliers, useAction } from '../lib/hooks'
-import { money, fmtDate, isoDate, addDays, daysBetween } from '../lib/format'
+import { money, fmtDate, isoDate, addDays, daysBetween, qty } from '../lib/format'
 import { Button, Card, PageHeader, Table, StatusBadge, Modal, Field, Select, Textarea, Tabs, Badge, Stat } from '../components/ui.jsx'
 import SupplierPicker from '../components/SupplierPicker.jsx'
 import LineEditor from '../components/LineEditor.jsx'
@@ -16,12 +16,17 @@ export default function Purchasing() {
   const { data = [] } = useQuery({
     queryKey: ['pos', tab],
     queryFn: async () => {
-      let q = supabase.from('purchase_orders').select('*, supplier:suppliers(name, payment_terms_days), location:locations(code), lines:po_lines(qty_ordered, qty_received, unit_cost)').order('created_at', { ascending: false }).limit(300)
+      let q = supabase.from('purchase_orders').select('*, supplier:suppliers(name, payment_terms_days), location:locations(code, name), lines:po_lines(id, qty_ordered, qty_received, unit_cost, item:items(name))').order('created_at', { ascending: false }).limit(300)
       if (tab === 'open') q = q.in('status', ['Draft', 'Sent', 'Partially Received'])
       if (tab === 'received') q = q.eq('status', 'Received')
       return sel(q)
     },
   })
+  // one-click receipt of everything still open on a PO, into the PO's delivery location
+  const [received, setReceived] = useState(null)
+  const receiveAll = useAction((po) => rpc('receive_purchase_order', { p_id: po.id, p_location: po.location_id,
+    p_lines: po.lines.filter((l) => Number(l.qty_ordered) > Number(l.qty_received)).map((l) => ({ po_line_id: l.id, qty: Number(l.qty_ordered) - Number(l.qty_received) })) }),
+  { success: (_, po) => `${po.number} received into ${po.location?.name || 'its location'} — inventory up, supplier bill recorded`, onSuccess: (_, po) => setReceived(po) })
   const pay = useQuery({ queryKey: ['payables'], queryFn: () => sel(supabase.from('v_payables').select('*').gt('balance', 0.005).order('due_date')) }).data || []
   const today = isoDate()
   const late = data.filter((p) => ['Sent', 'Partially Received'].includes(p.status) && p.expected_date < today)
@@ -35,6 +40,14 @@ export default function Purchasing() {
         <Stat label="Accounts payable" value={money(pay.reduce((s, p) => s + Number(p.balance), 0))} sub={`${pay.length} invoices`} />
         <Stat label="Overdue payables" value={money(pay.filter((p) => p.pay_status === 'Overdue').reduce((s, p) => s + Number(p.balance), 0))} tone="bad" />
       </div>
+      {received && (
+        <div className="mb-4 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-3 text-sm">
+          ✅ <b>{received.number}</b> received into {received.location?.name}: {received.lines.map((l) => `${qty(Number(l.qty_ordered) - Number(l.qty_received))} ${l.item?.name || ''}`).join(', ')} · supplier bill recorded.
+          {String(received.source || '').startsWith('Backorder ') && <> The waiting order <Link className="font-semibold text-brand-700 hover:underline" to={`/sales?open=${received.source.replace('Backorder ', '')}`}>{received.source.replace('Backorder ', '')}</Link> can now be fulfilled.</>}
+          <Link className="ml-2 font-medium text-brand-700 hover:underline" to={`/purchasing/${received.id}`}>Open {received.number} →</Link>
+          <button className="ml-3 text-xs underline" onClick={() => setReceived(null)}>dismiss</button>
+        </div>
+      )}
       <Tabs value={tab} onChange={setTab} tabs={[{ value: 'open', label: 'Open' }, { value: 'received', label: 'Received (awaiting payment)' }, { value: 'all', label: 'All' }, { value: 'payables', label: 'Payables' }]} />
       {tab === 'payables' ? (
         <Card padded={false}><Table rows={pay} rowKey="po_id" onRowClick={(r) => nav(`/purchasing/${r.po_id}`)} columns={[
@@ -61,6 +74,7 @@ export default function Purchasing() {
             { label: 'Fill', num: true, render: (p) => { const o = p.lines.reduce((s, l) => s + Number(l.qty_ordered), 0); const r = p.lines.reduce((s, l) => s + Number(l.qty_received), 0); return `${Math.round((r / o) * 100)}%` } },
             { label: 'Total', num: true, render: (p) => money(p.lines.reduce((s, l) => s + l.qty_ordered * l.unit_cost, 0)) },
             { label: 'Source', render: (p) => <span className="text-xs text-stone-500">{p.source}</span> },
+            { label: '', render: (p) => ['Sent', 'Partially Received'].includes(p.status) && <Button size="sm" variant="success" loading={receiveAll.isPending && receiveAll.variables?.id === p.id} onClick={(e) => { e.stopPropagation(); receiveAll.mutate(p) }}>Receive all</Button> },
           ]} />
         </Card>
       )}

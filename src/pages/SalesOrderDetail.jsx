@@ -139,42 +139,80 @@ export default function SalesOrderDetail() {
 // Backordered lines on this order → transfer spare stock from other locations to this order's location first;
 // whatever is still missing becomes a purchase order (delivered here) or a production order (built for here)
 function OrderMissing({ o, onClose }) {
+  const nav = useNavigate()
   const { data: plan } = useQuery({ queryKey: ['plan_missing', o.id], queryFn: () => rpc('plan_order_missing', { p_order: o.id }) })
-  const [make, setMake] = useState({})
-  useEffect(() => { if (plan) setMake(Object.fromEntries(plan.lines.map((l) => [l.item_id, l.make_qty]))) }, [plan])
+  // per item: how to get it — transfer from another location, purchase order (or production order for things we make), or both
+  const [ch, setCh] = useState({})
+  useEffect(() => {
+    if (!plan) return
+    setCh(Object.fromEntries(plan.lines.map((l) => {
+      const spare = l.transfers.reduce((s, t) => s + Number(t.qty), 0)
+      const method = spare >= Number(l.short) ? 'transfer' : spare > 0 ? 'both' : 'order'
+      return [l.item_id, { method, from: l.transfers[0]?.from_location_id || null, tqty: Math.min(spare, Number(l.short)), oqty: method === 'transfer' ? 0 : Math.max(Number(l.make_qty) || 0, Math.ceil(Number(l.short) - spare)) }]
+    })))
+  }, [plan])
+  const pick = (l, method) => {
+    const spare = l.transfers.reduce((s, t) => s + Number(t.qty), 0)
+    setCh({ ...ch, [l.item_id]: { ...ch[l.item_id], method,
+      tqty: method === 'order' ? 0 : Math.min(spare, Number(l.short)),
+      oqty: method === 'transfer' ? 0 : method === 'order' ? Math.ceil(Number(l.short)) : Math.max(0, Math.ceil(Number(l.short) - Math.min(spare, Number(l.short)))) } })
+  }
+  const upd = (l, patch) => setCh({ ...ch, [l.item_id]: { ...ch[l.item_id], ...patch } })
   const [done, setDone] = useState(null)
-  const go = useAction(() => rpc('replenish_locations', { p_source: `Backorder ${o.number}`, p_lines: plan.lines.flatMap((l) => [
-    ...l.transfers.map((t) => ({ item_id: l.item_id, location_id: plan.location_id, qty: t.qty, route: 'transfer', from_location_id: t.from_location_id })),
-    ...(Number(make[l.item_id]) > 0 ? [{ item_id: l.item_id, location_id: plan.location_id, qty: Number(make[l.item_id]), route: l.route }] : [])]) }),
-  { success: () => `Missing items for ${o.number} are on the way`, onSuccess: (r) => setDone(r) })
-  if (!plan) return <Modal open onClose={onClose} title="Order the missing items"><p className="text-sm text-stone-500">Working out the plan…</p></Modal>
-  const nothing = plan.lines.every((l) => !l.transfers.length && !Number(make[l.item_id]))
+  const go = useAction(() => rpc('replenish_locations', { p_source: `Backorder ${o.number}`, p_lines: plan.lines.flatMap((l) => {
+    const c = ch[l.item_id] || {}; const out = []
+    if (c.method !== 'order' && Number(c.tqty) > 0 && c.from) out.push({ item_id: l.item_id, location_id: plan.location_id, qty: Number(c.tqty), route: 'transfer', from_location_id: Number(c.from) })
+    if (c.method !== 'transfer' && Number(c.oqty) > 0) out.push({ item_id: l.item_id, location_id: plan.location_id, qty: Number(c.oqty), route: l.route })
+    return out }) }),
+  { success: () => `Done — missing items for ${o.number} are on the way`, onSuccess: (r) => setDone(r) })
+  if (!plan) return <Modal open onClose={onClose} title="Order the missing items"><p className="text-sm text-stone-500">Working out the options…</p></Modal>
+  const nothing = plan.lines.every((l) => { const c = ch[l.item_id] || {}; return !(c.method !== 'order' && Number(c.tqty) > 0) && !(c.method !== 'transfer' && Number(c.oqty) > 0) })
+  const Opt = ({ l, v, label, disabled }) => <button type="button" disabled={disabled} onClick={() => pick(l, v)}
+    className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${ch[l.item_id]?.method === v ? 'border-brand-600 bg-brand-700 text-white' : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-50'} disabled:cursor-not-allowed disabled:opacity-40`}>{label}</button>
   return (
     <Modal open onClose={onClose} title={`Order the missing items for ${o.number} → ${plan.location}`} size="xl"
-      footer={done ? <Button onClick={onClose}>Done</Button> : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={nothing} loading={go.isPending} onClick={() => go.mutate()}><ShoppingBag className="h-4 w-4" />Transfer &amp; order</Button></>}>
+      footer={done ? <><Button variant="secondary" onClick={onClose}>Close</Button>{done.purchase_orders.length > 0 && <Button onClick={() => { onClose(); nav('/purchasing') }}>Go to Purchase Orders to receive →</Button>}{done.production_orders.length > 0 && <Button onClick={() => { onClose(); nav('/production') }}>Go to Production →</Button>}</>
+        : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={nothing} loading={go.isPending} onClick={() => go.mutate()}><ShoppingBag className="h-4 w-4" />Confirm</Button></>}>
       {done ? (
         <div className="space-y-2 text-sm">
-          {done.transfers.length > 0 && <div className="rounded-lg bg-emerald-50 p-3"><b>Transferred now to {plan.location}:</b> {done.transfers.join(' · ')}<div className="text-xs text-stone-600">Stock moved between locations — $0 change in company inventory value.</div></div>}
-          {done.purchase_orders.length > 0 && <div className="rounded-lg bg-sky-50 p-3"><b>Purchase orders sent:</b> {done.purchase_orders.map((n) => <Link key={n} className="mr-2 font-medium text-brand-700 hover:underline" to="/purchasing">{n}</Link>)}<div className="text-xs text-stone-600">Delivered to {plan.location}; listed on the Purchase Orders page.</div></div>}
-          {done.production_orders.length > 0 && <div className="rounded-lg bg-amber-50 p-3"><b>Production orders planned:</b> {done.production_orders.join(', ')}<div className="text-xs text-stone-600">Built at the workshop for {plan.location} — see Production.</div></div>}
-          <p className="text-xs text-stone-500">When everything is at {plan.location}, the red banner disappears and the order can be fulfilled / picked up.</p>
+          {done.transfers.length > 0 && <div className="rounded-lg bg-emerald-50 p-3"><b>Transferred to {plan.location}:</b> {done.transfers.join(' · ')}<div className="text-xs text-stone-600">Moved between locations right away — $0 change in company inventory value.</div></div>}
+          {done.purchase_orders.length > 0 && <div className="rounded-lg bg-sky-50 p-3"><b>Purchase order{done.purchase_orders.length > 1 ? 's' : ''} sent:</b> {done.purchase_orders.join(', ')}<div className="text-xs text-stone-600">Delivered to {plan.location}. Open it on <b>Purchase Orders</b> and click <b>Receive all</b> when the goods arrive — inventory and the supplier bill post then.</div></div>}
+          {done.production_orders.length > 0 && <div className="rounded-lg bg-amber-50 p-3"><b>Production order{done.production_orders.length > 1 ? 's' : ''} planned:</b> {done.production_orders.join(', ')}<div className="text-xs text-stone-600">On <b>Production</b>, click <b>Build now</b> to issue the parts and put the finished items into inventory.</div></div>}
+          <p className="text-xs text-stone-500">When everything is at {plan.location}, the red banner on {o.number} disappears and it can be fulfilled / picked up.</p>
         </div>
-      ) : (<>
-      <table className="w-full text-sm">
-        <thead><tr className="text-left text-xs uppercase text-stone-500"><th className="py-1">Item</th><th className="text-right">Short here</th><th>1 · Transfer from other locations</th><th className="text-right">Already on order</th><th>2 · Still missing → order</th></tr></thead>
-        <tbody className="divide-y divide-stone-100">{plan.lines.map((l) => (
-          <tr key={l.item_id} className="align-top">
-            <td className="py-2 font-medium">{l.name}</td>
-            <td className="py-2 text-right font-semibold text-red-700">{qty(l.short)} {l.uom}</td>
-            <td className="py-2 text-xs">{l.transfers.length ? l.transfers.map((t) => <div key={t.from_location_id} className="text-emerald-700">{qty(t.qty)} from {t.from}</div>) : <span className="text-stone-400">none spare elsewhere</span>}</td>
-            <td className="py-2 text-right text-xs">{Number(l.already_on_order) > 0 ? qty(l.already_on_order) : '—'}</td>
-            <td className="py-2"><div className="flex items-center gap-2"><Input type="number" min="0" className="w-20 py-1 text-right" value={make[l.item_id] ?? 0} onChange={(e) => setMake({ ...make, [l.item_id]: e.target.value })} />
-              <span className="text-xs text-stone-600">{l.route === 'build' ? 'build (production order)' : `buy from ${l.supplier || 'supplier'} · ${l.lead_time_days}d`}</span></div></td>
-          </tr>))}</tbody>
-      </table>
-      {nothing && <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">Everything missing is already on order for {plan.location}. You can still enter a quantity to order extra.</div>}
-      <p className="mt-3 text-xs text-stone-500">Step 1 moves spare stock (not promised to other orders) to {plan.location} right away. Step 2 orders only what's still missing: a purchase order delivered to {plan.location} (it appears on the Purchase Orders page) or a production order built for {plan.location}. Orders are tagged “Backorder {o.number}”.</p>
-      </>)}
+      ) : (
+        <div className="space-y-3">
+          {plan.lines.map((l) => {
+            const c = ch[l.item_id] || {}; const spare = l.transfers.reduce((s, t) => s + Number(t.qty), 0)
+            return (
+              <div key={l.item_id} className="rounded-lg border border-stone-200 p-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div><span className="font-semibold">{l.name}</span> <span className="ml-1 text-sm font-semibold text-red-700">short {qty(l.short)} {l.uom}</span></div>
+                  <div className="text-xs text-stone-500">{spare > 0 ? `${qty(spare)} spare at other locations` : 'no spare stock at other locations'}{Number(l.already_on_order) > 0 ? ` · ${qty(l.already_on_order)} already on order` : ''}</div>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <Opt l={l} v="transfer" label="Transfer from another location" disabled={spare <= 0} />
+                  <Opt l={l} v="order" label={l.route === 'build' ? 'Production order' : 'Purchase order'} />
+                  <Opt l={l} v="both" label={`Transfer + ${l.route === 'build' ? 'build' : 'buy'} the rest`} disabled={spare <= 0} />
+                </div>
+                <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
+                  {c.method !== 'order' && spare > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 rounded bg-emerald-50 p-2">Transfer
+                      <Input type="number" min="0" className="w-20 py-1" value={c.tqty ?? 0} onChange={(e) => upd(l, { tqty: e.target.value })} />
+                      from <Select className="w-44 py-1" value={c.from || ''} onChange={(e) => upd(l, { from: e.target.value })} options={l.transfers.map((t) => ({ value: t.from_location_id, label: `${t.from} (${qty(t.qty)} spare)` }))} />
+                    </div>)}
+                  {c.method !== 'transfer' && (
+                    <div className="flex flex-wrap items-center gap-2 rounded bg-sky-50 p-2">{l.route === 'build' ? 'Build' : 'Buy'}
+                      <Input type="number" min="0" className="w-20 py-1" value={c.oqty ?? 0} onChange={(e) => upd(l, { oqty: e.target.value })} />
+                      <span className="text-xs text-stone-600">{l.route === 'build' ? 'production order at the workshop' : `PO to ${l.supplier || 'supplier'} · arrives in ~${l.lead_time_days} days`}</span>
+                    </div>)}
+                </div>
+              </div>
+            )
+          })}
+          <p className="text-xs text-stone-500">Transfers only use stock not promised to other orders. Purchase orders are delivered to {plan.location} and show up on the Purchase Orders page; production orders show up on Production. Everything is tagged “Backorder {o.number}”.</p>
+        </div>
+      )}
     </Modal>
   )
 }
